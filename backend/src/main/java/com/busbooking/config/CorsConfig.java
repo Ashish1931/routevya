@@ -1,0 +1,31 @@
+package com.busbooking.config;
+
+import java.util.List;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.web.servlet.config.annotation.CorsRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+
+@Configuration
+public class CorsConfig implements WebMvcConfigurer {
+
+    private final AppProperties appProperties;
+
+    public CorsConfig(AppProperties appProperties) {
+        this.appProperties = appProperties;
+    }
+
+    @Override
+    public void addCorsMappings(CorsRegistry registry) {
+        List<String> origins = appProperties.cors() != null
+                ? appProperties.cors().allowedOrigins()
+                : List.of();
+
+        if (!origins.isEmpty()) {
+            registry.addMapping("/api/**")
+                    .allowedOrigins(origins.toArray(String[]::new))
+                    .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+                    .allowedHeaders("Content-Type", "Accept", "Authorization")
+                    .maxAge(3600);
+        }
+    }
+}
