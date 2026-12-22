@@ -1,4 +1,8 @@
-# Branding Candidates
+# Branding Decision & Candidates
+
+> **Selected Final Brand:** **Routevya** — *Every intercity route, made effortless.*  
+> **GitHub Repository:** `https://github.com/Ashish1931/routevya` (Public)  
+> Confirmed by `Ashish1931` on 2026-12-22. See [ADR-002](DECISIONS/ADR-002-brand-selection-routevya.md).
 
 The earlier working name ("Travena") was retired after web research found an active travel agency in the UAE/Gulf region (`travena.ae`) using the exact name.
 

@@ -14,7 +14,7 @@ Checks application status and performs a live JDBC `Connection.isValid(2)` check
 ```json
 {
   "status": "UP",
-  "service": "Bus Booking Platform",
+  "service": "Routevya",
   "dataMode": "SAMPLE",
   "database": {
     "status": "UP",
@@ -28,7 +28,7 @@ Checks application status and performs a live JDBC `Connection.isValid(2)` check
 ```json
 {
   "status": "DEGRADED",
-  "service": "Bus Booking Platform",
+  "service": "Routevya",
   "dataMode": "SAMPLE",
   "database": {
     "status": "DOWN",

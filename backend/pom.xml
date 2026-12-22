@@ -14,8 +14,8 @@
     <groupId>com.busbooking</groupId>
     <artifactId>bus-booking-api</artifactId>
     <version>0.1.0-SNAPSHOT</version>
-    <name>bus-booking-api</name>
-    <description>Intercity Bus Booking Platform Backend API (Open Agentic Web)</description>
+    <name>routevya-api</name>
+    <description>Routevya — Intercity Bus Booking Platform Backend API (Open Agentic Web)</description>
 
     <properties>
         <java.version>17</java.version>

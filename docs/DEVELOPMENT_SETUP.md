@@ -15,18 +15,11 @@
 | React / React Router | `19.x` / `7.x` | SPA mode |
 | Vite / TypeScript / Tailwind CSS | `6.x` / `5.8.x` / `4.x` | `@tailwindcss/vite` CSS-first config |
 
-## Local Windows PATH Notes
+## Local Windows PATH Notes (Verified)
 
-- **npm ordering fix:** During Phase 1 setup, `C:\Program Files\nodejs\` was placed ahead of `C:\Program Files\nodejs\node_modules\npm\bin\` in **User PATH** so `npm` resolves cleanly. Because Windows prepends **Machine PATH** ahead of User PATH, if a new shell still fails when running bare `npm`, run this once in an **Administrator PowerShell** to reorder Machine PATH safely without removing unrelated entries:
-
-```powershell
-$p = [Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';' | Where-Object { $_ -ne '' -and $_.TrimEnd('\') -ine 'C:\Program Files\nodejs\node_modules\npm\bin' -and $_.TrimEnd('\') -ine 'C:\Program Files\nodejs' }
-$new = @('C:\Program Files\nodejs\') + $p
-[Environment]::SetEnvironmentVariable('Path', ($new -join ';'), 'Machine')
-```
-
+- **npm ordering fix:** Both Machine PATH and User PATH no longer contain `C:\Program Files\nodejs\node_modules\npm\bin\`. `C:\Program Files\nodejs\` is now the first Node/npm entry, and bare `node --version` (`v24.18.0`) and `npm --version` (`11.16.0`) work in a fresh PowerShell session.
 - **Java 11 coexistence:** Java 11 remains installed and untouched; `JAVA_HOME` points to JDK 17 and `C:\Program Files\Microsoft\jdk-17.0.18.8-hotspot\bin` precedes Java 11 in PATH.
-- **GitHub CLI (`gh`):** Installed at `C:\Program Files\GitHub CLI\gh.exe` (`v2.108.0`). Run `gh auth login` in your own terminal before creating or pushing remote repositories.
+- **GitHub CLI (`gh`):** Installed at `C:\Program Files\GitHub CLI\gh.exe` (`v2.108.0`), available directly as `gh` in fresh PowerShell sessions, and authenticated as **`Ashish1931`**.
 
 ## Step-by-Step Local Run
 

@@ -24,14 +24,14 @@ This allows running `.\mvnw.cmd spring-boot:run` from either the repository root
 | --- | --- | --- | --- |
 | `SERVER_PORT` | Backend | `8080` | HTTP port for Spring Boot API |
 | `SPRING_PROFILES_ACTIVE` | Backend | `dev` | Active Spring profile |
-| `APP_NAME` | Backend | `Bus Booking Platform` | Service display name returned in `/api/v1/health` |
+| `APP_NAME` | Backend | `Routevya` | Service display name returned in `/api/v1/health` |
 | `APP_DATA_MODE` | Backend | `SAMPLE` | Data mode indicator (`SAMPLE` or `LIVE`) |
 | `DB_URL` | Backend | Local MySQL 8.4 JDBC URL | Full JDBC connection string (local only; use SSL in production) |
 | `DB_USERNAME` | Backend | `root` | MySQL username |
 | `DB_PASSWORD` | Backend | *(empty)* | Local MySQL password — **secret, never commit** |
 | `CORS_ALLOWED_ORIGINS` | Backend | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated allowed browser origins |
 | `VITE_API_BASE_URL` | Frontend | `http://localhost:8080/api/v1` | Public backend API base URL (non-secret) |
-| `VITE_APP_TITLE` | Frontend | `Intercity Bus Booking Platform` | Public UI title |
+| `VITE_APP_TITLE` | Frontend | `Routevya — Intercity Bus Travel` | Public UI title |
 | `MYSQL_DATABASE` | Docker | `bus_booking_db` | Used only by optional `docker-compose.yml` |
 | `MYSQL_ROOT_PASSWORD` | Docker | *(empty)* | Used only by optional `docker-compose.yml` |
 | `MYSQL_PORT` | Docker | `3306` | Exposed port for optional local container |

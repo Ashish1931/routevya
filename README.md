@@ -1,8 +1,10 @@
-# Intercity Bus Booking Platform (Open Agentic Web)
+# Routevya
 
-> **Working Brand Status:** Neutral internal identifiers are used during Phase 1 while the final public brand name is selected (see [BRANDING_CANDIDATES.md](docs/BRANDING_CANDIDATES.md)).
+> **Every intercity route, made effortless.**
 
-A full-stack, Open Agentic Web-compatible intercity bus reservation platform built with **React + TypeScript + Vite**, **Java 17 + Spring Boot**, and **MySQL 8.4 + Flyway**.
+Routevya is an independent, Open Agentic Web-compatible intercity bus booking platform built with **React + TypeScript + Vite**, **Java 17 + Spring Boot 4.2**, and **MySQL 8.4 + Flyway**.
+
+Repository: [https://github.com/Ashish1931/routevya](https://github.com/Ashish1931/routevya)
 
 ## Current Phase
 

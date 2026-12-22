@@ -1,6 +1,6 @@
 # Contributing Guide
 
-Thank you for contributing to this Open Agentic Web-compatible intercity bus booking platform.
+Thank you for contributing to **Routevya**, an Open Agentic Web-compatible intercity bus booking platform.
 
 ## Branching Workflow
 

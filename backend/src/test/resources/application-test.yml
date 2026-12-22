@@ -12,7 +12,7 @@ spring:
     locations: classpath:db/migration
 
 app:
-  name: Bus Booking Platform Test
+  name: Routevya Test
   data-mode: SAMPLE
   cors:
     allowed-origins: http://localhost:5173

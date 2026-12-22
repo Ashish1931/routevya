@@ -46,7 +46,7 @@ export function FoundationStatusPage() {
         ? { label: `UP (${health.database.product})`, variant: 'ok' as const }
         : { label: 'DOWN', variant: 'error' as const };
 
-  const appTitle = import.meta.env.VITE_APP_TITLE || 'Intercity Bus Booking Platform';
+  const appTitle = import.meta.env.VITE_APP_TITLE || 'Routevya';
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -54,9 +54,9 @@ export function FoundationStatusPage() {
         <div className="mx-auto flex max-w-4xl items-center justify-between px-4 py-4 sm:px-6">
           <div>
             <p className="text-sm font-semibold tracking-tight text-slate-900">{appTitle}</p>
-            <p className="text-xs text-slate-500">Phase 1 &mdash; Foundation Environment</p>
+            <p className="text-xs text-slate-500">Every intercity route, made effortless.</p>
           </div>
-          <StatusBadge label="Working Brand Pending" variant="neutral" />
+          <StatusBadge label="Phase 1 · Foundation" variant="neutral" />
         </div>
       </header>
 
@@ -65,12 +65,12 @@ export function FoundationStatusPage() {
           <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div>
               <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-                Platform Foundation Ready
+                Routevya Foundation Ready
               </h1>
               <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">
                 This temporary Phase 1 status view verifies live communication between the
                 React frontend, the Spring Boot API, and MySQL 8.4 before Phase 2 visual
-                design and public branding are applied.
+                design and travel-booking screens are built.
               </p>
             </div>
             <button

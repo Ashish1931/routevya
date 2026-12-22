@@ -1,6 +1,14 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+All notable changes to Routevya will be documented in this file.
+
+## [0.1.1] - 2026-12-22 — Routevya Branding & GitHub Setup
+
+### Changed
+- Adopted **Routevya** (*Every intercity route, made effortless.*) across frontend, backend configuration, `.env.example`, README, and documentation.
+- Updated `DEVELOPMENT_SETUP.md` and `REQUIRED_USER_INPUTS.md` after verifying bare `npm` (`11.16.0`) in a fresh PowerShell session and `gh auth status` (`Ashish1931`).
+- Added `ADR-002-brand-selection-routevya.md`.
+- Published public GitHub repository `https://github.com/Ashish1931/routevya` (`main` and `development` branches).
 
 ## [0.1.0] - 2026-12-20 — Phase 1 Foundation
 

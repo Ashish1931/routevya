@@ -1,11 +1,11 @@
-# Architecture
+# Routevya — Architecture
 
 ## High-Level System Architecture
 
 ```mermaid
 flowchart LR
-    User["Traveler (Browser)"] --> FE["Frontend (React + TypeScript + Vite)"]
-    FE -->|"REST / JSON"| BE["Backend API (Spring Boot 4.2, Java 17)"]
+    User["Traveler (Browser)"] --> FE["Routevya Web (React + TypeScript + Vite)"]
+    FE -->|"REST / JSON"| BE["Routevya API (Spring Boot 4.2, Java 17)"]
     BE -->|"JDBC / JPA + Flyway"| DB[("MySQL 8.4")]
     subgraph FutureAgent["Phase 5: Open Agentic Web Layer (Planned)"]
         Manifest["agent-manifest.json / .network.json / .well-known/"]
