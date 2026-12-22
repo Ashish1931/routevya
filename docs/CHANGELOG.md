@@ -2,6 +2,21 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.2.0] - 2026-12-22 — Phase 2 Design System & Homepage
+
+### Added
+- Routevya design tokens (`frontend/src/styles/tokens.css`), custom inline SVG `BrandLogo`, and reusable UI primitives (`Button`, `Container`, `SectionHeading`, `StatusBadge`).
+- Responsive homepage (`/`): sticky `Navbar` with mobile drawer (`< lg`), `HeroSection`, `BusSearchForm` (city swap, validation, honest Phase 2 preview banner), `PopularRoutesSection` (4 sample corridors), `WhyRoutevyaSection`, `HowItWorksSection`, `AgenticWebSection`, and `Footer`.
+- Preserved Phase 1 live health diagnostic at `/status` and branded 404 page.
+- Locally bundled editorial travel imagery (`frontend/src/assets/`).
+- Secure local MySQL setup script (`scripts/setup-local-mysql.ps1`) creating dedicated least-privilege user `routevya_app` and updating Git-ignored `.env`.
+
+### Changed
+- Upgraded frontend tooling: `vite` `6.4.6` → `8.4.5`, `@vitejs/plugin-react` `4.7.0` → `6.3.1`, `typescript` `5.9.3` → `7.1.2`; added `lucide-react` `1.94.0`.
+- Synchronized `frontend/package-lock.json` root name to `routevya-web`.
+- Updated default runtime MySQL username in `.env.example` and `application.yml` from `root` to `routevya_app`.
+- Fixed 3 visual QA issues spotted during browser inspection (stale search error on route card click, tablet `768px` nav wrapping, corridor badge contrast).
+
 ## [0.1.1] - 2026-12-22 — Routevya Branding & GitHub Setup
 
 ### Changed

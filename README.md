@@ -8,7 +8,10 @@ Repository: [https://github.com/Ashish1931/routevya](https://github.com/Ashish19
 
 ## Current Phase
 
-**Phase 1 — Foundation** (local full-stack scaffold, MySQL connectivity, Flyway baseline, `/api/v1/health`, React→Spring Boot communication, documentation, and local Git initialization).
+**Phase 2 — Design System & Homepage** completed on feature branch `feature/phase-2-design-homepage`:
+- `/` — Responsive Routevya homepage with custom design system, route preview cards, validated search preview form, and Open Agentic Web roadmap.
+- `/status` — Live Spring Boot + MySQL health diagnostic preserved from Phase 1.
+- Note: Live bus search APIs, schedules, fares, seats, and bookings are planned for Phases 3–4. Local MySQL `routevya_app` setup is pending execution of `.\scripts\setup-local-mysql.ps1`.
 
 ## Repository Structure
 

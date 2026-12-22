@@ -11,9 +11,11 @@
 | Flyway | Managed by Spring Boot `4.2.1` | Plus `org.flywaydb:flyway-mysql` |
 | SpringDoc OpenAPI | `3.0.3` | Compatible with Spring Boot 4.x |
 | Node.js | `v24.18.0` | Local runtime |
-| npm | `11.16.0` | Lockfile committed in `frontend/package-lock.json` |
-| React / React Router | `19.x` / `7.x` | SPA mode |
-| Vite / TypeScript / Tailwind CSS | `6.x` / `5.8.x` / `4.x` | `@tailwindcss/vite` CSS-first config |
+| npm | `11.16.0` | Lockfile committed in `frontend/package-lock.json` (`routevya-web`) |
+| React / React Router | `19.3.1` / `7.18.8` | SPA mode (`react-router-dom`) |
+| Vite / `@vitejs/plugin-react` | `8.4.5` / `6.3.1` | Upgraded & verified with `npm ci` |
+| TypeScript / Tailwind CSS | `7.1.2` / `4.3.5` | `@tailwindcss/vite` CSS-first config |
+| Icons | `lucide-react 1.94.0` | MIT License |
 
 ## Local Windows PATH Notes (Verified)
 
@@ -23,15 +25,17 @@
 
 ## Step-by-Step Local Run
 
-### 1. Create the local `.env` file
+### 1. Configure Local MySQL (`routevya_app`) & `.env`
+
+Do **not** run the application as MySQL `root`. Run the interactive setup helper locally (masked password prompt, generates a random password for `routevya_app`, writes UTF-8-without-BOM `.env` without printing secrets):
 
 ```powershell
-Copy-Item .env.example .env
+.\scripts\setup-local-mysql.ps1
 ```
 
-Edit `.env` and replace `<enter locally>` for `DB_PASSWORD`. Do **not** commit `.env`.
+Or copy `.env.example` to `.env` manually and fill `DB_USERNAME=routevya_app` and `DB_PASSWORD=<your local app password>`. Never commit `.env`.
 
-### 2. Ensure MySQL database exists
+### 2. Ensure MySQL database exists (manual fallback)
 
 ```sql
 CREATE DATABASE IF NOT EXISTS bus_booking_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
