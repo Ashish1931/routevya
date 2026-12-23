@@ -182,7 +182,7 @@ if (-not (Test-Path $envPath)) {
 }
 $envLines = Get-Content $envPath
 
-$dbUrl = "jdbc:mysql://${DbHost}:${DbPort}/${DatabaseName}?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&preserveInstants=true"
+$dbUrl = "jdbc:mysql://${DbHost}:${DbPort}/${DatabaseName}?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&preserveInstants=false"
 $appPwdToWrite = $null
 $migratorPwdToWrite = $null
 $doRotate = $false
