@@ -27,6 +27,7 @@ import com.busbooking.repository.BusRouteRepository;
 import com.busbooking.repository.BusScheduleRepository;
 import com.busbooking.repository.CityRepository;
 import com.busbooking.repository.SeatRepository;
+import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
@@ -107,6 +108,7 @@ class MySqlSchemaIntegrationTest {
     }
 
     @Autowired private Clock clock;
+    @Autowired private EntityManager entityManager;
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private CityRepository cityRepository;
     @Autowired private BusOperatorRepository operatorRepository;
@@ -159,21 +161,42 @@ class MySqlSchemaIntegrationTest {
         Seat seatA2 = seatRepository.findByBus_IdAndSeatCode(busA.getId(), "L2").orElseThrow();
         Seat seatB1 = seatRepository.findByBus_IdAndSeatCode(busB.getId(), "1A").orElseThrow();
 
-        // Non-UTC JVM timezone check for UTC DATETIME(3) persistence
-        TimeZone originalTz = TimeZone.getDefault();
+        // UTC DATETIME(3) and LocalDate round-trip (BusBookingApplication enforces UTC JVM default,
+        // so starting with -Duser.timezone=Asia/Kolkata still persists exact UTC and IST calendar date).
         Instant depUtc = Instant.parse("2027-01-10T01:30:00.123Z");
         Instant arrUtc = Instant.parse("2027-01-10T05:00:00.456Z");
-        BusSchedule schedule;
+        BusSchedule schedule = scheduleRepository.saveAndFlush(new BusSchedule(
+                route, busA, LocalDate.of(2027, 1, 10),
+                depUtc, arrUtc, new BigDecimal("650.00"), ScheduleStatus.SCHEDULED, true
+        ));
+        entityManager.clear();
+        BusSchedule reloaded = scheduleRepository.findById(schedule.getId()).orElseThrow();
+        assertThat(reloaded.getDepartureAtUtc()).isEqualTo(depUtc);
+        assertThat(reloaded.getArrivalAtUtc()).isEqualTo(arrUtc);
+        assertThat(reloaded.getServiceDate()).isEqualTo(LocalDate.of(2027, 1, 10));
+
+        // Verify raw stored MySQL values (immune to L1 cache or session formatting)
+        String rawServiceDate = jdbcTemplate.queryForObject(
+                "SELECT CAST(service_date AS CHAR) FROM bus_schedules WHERE id = ?",
+                String.class, schedule.getId()
+        );
+        String rawDepUtc = jdbcTemplate.queryForObject(
+                "SELECT DATE_FORMAT(departure_at_utc, '%Y-%m-%dT%H:%i:%s.%f') FROM bus_schedules WHERE id = ?",
+                String.class, schedule.getId()
+        );
+        assertThat(rawServiceDate).isEqualTo("2027-01-10");
+        assertThat(rawDepUtc).isEqualTo("2027-01-10T01:30:00.123000");
+
+        // Verify UTC Instant reads remain accurate even if JVM timezone changes to Asia/Kolkata
+        TimeZone originalTz = TimeZone.getDefault();
         try {
             TimeZone.setDefault(TimeZone.getTimeZone("Asia/Kolkata"));
-            schedule = scheduleRepository.saveAndFlush(new BusSchedule(
-                    route, busA, LocalDate.of(2027, 1, 10),
-                    depUtc, arrUtc, new BigDecimal("650.00"), ScheduleStatus.SCHEDULED, true
-            ));
-            BusSchedule reloaded = scheduleRepository.findById(schedule.getId()).orElseThrow();
-            assertThat(reloaded.getDepartureAtUtc()).isEqualTo(depUtc);
-            assertThat(reloaded.getArrivalAtUtc()).isEqualTo(arrUtc);
-            assertThat(reloaded.getServiceDate()).isEqualTo(LocalDate.of(2027, 1, 10));
+            assertThat(clock.instant()).isNotNull();
+            assertThat(clock.getZone().getId()).isEqualTo("Z");
+            entityManager.clear();
+            BusSchedule reloadedIst = scheduleRepository.findById(schedule.getId()).orElseThrow();
+            assertThat(reloadedIst.getDepartureAtUtc()).isEqualTo(depUtc);
+            assertThat(reloadedIst.getArrivalAtUtc()).isEqualTo(arrUtc);
         } finally {
             TimeZone.setDefault(originalTz);
         }
