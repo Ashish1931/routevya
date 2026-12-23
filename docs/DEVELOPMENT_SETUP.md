@@ -11,9 +11,11 @@
 | Flyway | Managed by Spring Boot `4.2.1` | Plus `org.flywaydb:flyway-mysql` |
 | SpringDoc OpenAPI | `3.0.3` | Compatible with Spring Boot 4.x |
 | Node.js | `v24.18.0` | Local runtime |
-| npm | `11.16.0` | Lockfile committed in `frontend/package-lock.json` |
-| React / React Router | `19.x` / `7.x` | SPA mode |
-| Vite / TypeScript / Tailwind CSS | `6.x` / `5.8.x` / `4.x` | `@tailwindcss/vite` CSS-first config |
+| npm | `11.16.0` | Lockfile committed in `frontend/package-lock.json` (`routevya-web`) |
+| React / React Router | `19.3.1` / `7.18.8` | SPA mode (`react-router-dom`) |
+| Vite / `@vitejs/plugin-react` | `8.4.5` / `6.3.1` | Upgraded & verified with `npm ci` |
+| TypeScript / Tailwind CSS | `7.1.2` / `4.3.5` | `@tailwindcss/vite` CSS-first config |
+| Icons | `lucide-react 1.94.0` | MIT License |
 
 ## Local Windows PATH Notes (Verified)
 
@@ -23,28 +25,33 @@
 
 ## Step-by-Step Local Run
 
-### 1. Create the local `.env` file
+### 1. Configure Local MySQL (`routevya_app` + `routevya_migrator`) & `.env`
+
+Do **not** run the application as MySQL `root`. Run the secure, idempotent setup script locally:
 
 ```powershell
-Copy-Item .env.example .env
+.\scripts\setup-local-mysql.ps1
 ```
 
-Edit `.env` and replace `<enter locally>` for `DB_PASSWORD`. Do **not** commit `.env`.
+How it protects credentials:
+- Prompts for your local `root` password via hidden `Read-Host -AsSecureString`.
+- Writes credentials to a temporary MySQL option file (`--defaults-extra-file`) restricted via Windows ACL to your current user only, then zero-overwrites and deletes it in a `finally` block (never uses `MYSQL_PWD` and never passes passwords as CLI arguments).
+- Creates `bus_booking_db` (`utf8mb4`), DML-only runtime user `routevya_app`@`127.0.0.1`, and Flyway DDL user `routevya_migrator`@`127.0.0.1`, storing their random passwords directly in Git-ignored `.env` (UTF-8 without BOM).
+- Safe to rerun: existing account passwords are preserved unless you pass `-RotatePasswords` and type `YES`.
 
-### 2. Ensure MySQL database exists
+*(Alternative: if you prefer a persistent encrypted login path for manual admin CLI work, MySQL 8.4 also ships `mysql_config_editor.exe`.)*
 
-```sql
-CREATE DATABASE IF NOT EXISTS bus_booking_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-```
-
-### 3. Run the Backend API
+### 2. Start & Verify Backend Against MySQL 8.4
 
 ```powershell
-cd backend
+Set-Location .\backend
 .\mvnw.cmd spring-boot:run
 ```
 
-Check: `http://localhost:8080/api/v1/health` and Swagger UI at `http://localhost:8080/swagger-ui.html`.
+Verify (confirmed passing locally on 2026-12-23):
+1. Flyway migrates `V1__init_baseline.sql` using `routevya_migrator` and creates `flyway_schema_history`.
+2. `http://localhost:8080/api/v1/health` returns HTTP `200` with `status: "UP"`, `database.status: "UP"`, and `database.product: "MySQL"`.
+3. No database credentials appear in responses or logs.
 
 ### 4. Run the Frontend App
 

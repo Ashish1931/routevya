@@ -2,6 +2,40 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.2.2] - 2026-12-23 — Phase 3 Design Refinement & Verified Status Sync
+
+### Changed (Documentation Only — No Application Code Changed)
+- Refined [PHASE_3_DESIGN.md](PHASE_3_DESIGN.md): separated short `display_code` from 256-bit CSPRNG `access_token` (SHA-256 `access_token_hash` stored at rest, header-based lookup, masked PII, no sequential IDs), added composite FKs/unique keys enforcing same-booking passenger ownership, one seat per passenger, and schedule-bus-seat alignment, standardized UTC `DATETIME(3)` storage and `UTC_TIMESTAMP(3)` expiry comparisons, and detailed concurrent double-booking prevention.
+- Synced `README.md`, `DATABASE_DESIGN.md`, `DEVELOPMENT_SETUP.md`, and `REQUIRED_USER_INPUTS.md` with verified local MySQL 8.4 (`routevya_app`, `routevya_migrator`, Flyway `V1`, `/api/v1/health` `UP`/`MySQL`) and passing GitHub Actions CI checks.
+
+## [0.2.1] - 2026-12-23 — Phase 2 Security Hardening, CI & Phase 3 Design
+
+### Security & Database
+- Removed deprecated `$env:MYSQL_PWD` from `scripts/setup-local-mysql.ps1`; replaced with ACL-protected temporary MySQL `--defaults-extra-file` option files zero-overwritten and deleted in `finally`.
+- Made `scripts/setup-local-mysql.ps1` idempotent: never rotates existing passwords silently (requires explicit `-RotatePasswords` + `YES` confirmation).
+- Separated runtime DML account `routevya_app`@`127.0.0.1` (`SELECT, INSERT, UPDATE, DELETE`) from Flyway migration account `routevya_migrator`@`127.0.0.1` (`SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES`; no `DROP`/`TRIGGER`).
+- Configured separate `spring.flyway.user`/`password` in `application.yml` (`DB_MIGRATION_USERNAME`, `DB_MIGRATION_PASSWORD`) and aligned JDBC host to `127.0.0.1`.
+
+### CI & Documentation
+- Added GitHub Actions CI workflow (`.github/workflows/ci.yml`) running frontend `npm ci`, `typecheck`, `build` and backend `./mvnw test` (Java 17, H2 test profile).
+- Added [PHASE_3_DESIGN.md](PHASE_3_DESIGN.md) (ER diagram, REST APIs, seat-safety locking & unique constraint design, sample-data separation, testing strategy).
+- Updated setup, database, environment, README, and required-inputs docs.
+
+## [0.2.0] - 2026-12-22 — Phase 2 Design System & Homepage
+
+### Added
+- Routevya design tokens (`frontend/src/styles/tokens.css`), custom inline SVG `BrandLogo`, and reusable UI primitives (`Button`, `Container`, `SectionHeading`, `StatusBadge`).
+- Responsive homepage (`/`): sticky `Navbar` with mobile drawer (`< lg`), `HeroSection`, `BusSearchForm` (city swap, validation, honest Phase 2 preview banner), `PopularRoutesSection` (4 sample corridors), `WhyRoutevyaSection`, `HowItWorksSection`, `AgenticWebSection`, and `Footer`.
+- Preserved Phase 1 live health diagnostic at `/status` and branded 404 page.
+- Locally bundled editorial travel imagery (`frontend/src/assets/`).
+- Secure local MySQL setup script (`scripts/setup-local-mysql.ps1`) creating dedicated least-privilege user `routevya_app` and updating Git-ignored `.env`.
+
+### Changed
+- Upgraded frontend tooling: `vite` `6.4.6` → `8.4.5`, `@vitejs/plugin-react` `4.7.0` → `6.3.1`, `typescript` `5.9.3` → `7.1.2`; added `lucide-react` `1.94.0`.
+- Synchronized `frontend/package-lock.json` root name to `routevya-web`.
+- Updated default runtime MySQL username in `.env.example` and `application.yml` from `root` to `routevya_app`.
+- Fixed 3 visual QA issues spotted during browser inspection (stale search error on route card click, tablet `768px` nav wrapping, corridor badge contrast).
+
 ## [0.1.1] - 2026-12-22 — Routevya Branding & GitHub Setup
 
 ### Changed

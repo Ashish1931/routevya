@@ -6,7 +6,8 @@ Tracks placeholders, credentials, and decisions that require user action.
 | --- | --- | --- | --- | --- | --- |
 | Final public brand name | **Done (`Routevya`)** | Public identity & GitHub repo name | Phase 1 | Yes | Confirmed 2026-12-22 |
 | GitHub CLI authentication | **Done (`Ashish1931`)** | Create & push public `Ashish1931/routevya` repo | Phase 1 | Yes | Verified via `gh auth status` |
-| Local MySQL `DB_PASSWORD` | **Pending** | Connect Spring Boot & Flyway to local `bus_booking_db` | Phase 1 (local runtime) | Yes | Copy `.env.example` to `.env` locally and enter your MySQL root password (**never paste in chat**) |
+| Local MySQL (`routevya_app` + `routevya_migrator`) setup & verification | **Done (verified locally)** | Both accounts authenticated, Flyway `V1` applied, Spring Boot connected, `/api/v1/health` returned `UP` / `MySQL` | End of Phase 2 | Yes | Verified 2026-12-23 |
+| Phase 3 technical design review | **Pending final go-ahead** | Refined with CSPRNG token hash-at-rest, composite DB constraints, UTC strategy, and concurrency walkthrough | Before Phase 3 | Yes | Review updated [PHASE_3_DESIGN.md](PHASE_3_DESIGN.md) |
 | Real business data / operators / routes | Pending (optional) | Replace clearly labeled sample demonstration data | Post-hackathon | No | Provide curated data when ready |
 | Otari credit confirmation & model budget | Pending | Enable low-cost optional LLM integration | Phase 6 | No (BYOK works without site key) | Confirm in chat before any paid call |
 | Hosting provider & domain choice | Pending | Public HTTPS hackathon deployment | Phase 6 | Yes (for submission) | Choose from free/low-cost options after Phase 5 |
