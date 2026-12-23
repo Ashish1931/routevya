@@ -30,6 +30,8 @@ import com.busbooking.repository.CityRepository;
 import com.busbooking.repository.SeatRepository;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.DriverManager;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -41,8 +43,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -277,36 +281,122 @@ class MySqlSchemaIntegrationTest {
         // Cross-booking passenger assignment rejected by fk_bseats_booking_passenger
         assertThatThrownBy(() -> bookingSeatRepository.saveAndFlush(new BookingSeat(
                 b1, schedule, busA, seatA2, p2, new BigDecimal("650.00"), SeatAllocationStatus.HELD
-        ))).isInstanceOf(DataIntegrityViolationException.class);
+        )))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("fk_bseats_booking_passenger");
 
-        // Same passenger assigned to a second seat rejected by uk_bseats_passenger
+        // Same passenger assigned to a second active seat rejected by uk_bseats_active_passenger
         assertThatThrownBy(() -> bookingSeatRepository.saveAndFlush(new BookingSeat(
                 b1, schedule, busA, seatA2, p1, new BigDecimal("650.00"), SeatAllocationStatus.HELD
-        ))).isInstanceOf(DataIntegrityViolationException.class);
+        )))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("uk_bseats_active_passenger");
 
         // Seat from wrong bus rejected by fk_bseats_seat_bus / fk_bseats_schedule_bus
         assertThatThrownBy(() -> bookingSeatRepository.saveAndFlush(new BookingSeat(
                 b2, schedule, busA, seatB1, p2, new BigDecimal("650.00"), SeatAllocationStatus.HELD
-        ))).isInstanceOf(DataIntegrityViolationException.class);
+        )))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("fk_bseats_seat_bus");
 
-        // Expire Booking 1's seat -> active_flag flips to NULL, audit row retained, seat re-holdable by Booking 2
+        // Booking-seat schedule mismatch (same bus, different schedule) rejected by fk_bseats_booking_schedule
+        BusSchedule scheduleB = scheduleRepository.saveAndFlush(new BusSchedule(
+                route, busA, LocalDate.of(2027, 1, 10),
+                depUtc.plus(4, ChronoUnit.HOURS), arrUtc.plus(4, ChronoUnit.HOURS),
+                new BigDecimal("650.00"), ScheduleStatus.SCHEDULED, true
+        ));
+        assertThatThrownBy(() -> bookingSeatRepository.saveAndFlush(new BookingSeat(
+                b2, scheduleB, busA, seatA2, p2, new BigDecimal("650.00"), SeatAllocationStatus.HELD
+        )))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("fk_bseats_booking_schedule");
+
+        // Release/expire Booking 1's seat -> active_flag and active_passenger_flag both flip to NULL,
+        // audit row retained, seat re-holdable by Booking 2, AND passenger 1 can hold a new seat (seatA2).
         bs1.setAllocationStatus(SeatAllocationStatus.EXPIRED);
         bookingSeatRepository.saveAndFlush(bs1);
         Byte expiredFlag = jdbcTemplate.queryForObject(
                 "SELECT active_flag FROM booking_seats WHERE id = ?", Byte.class, bs1.getId()
         );
+        Byte expiredPassengerFlag = jdbcTemplate.queryForObject(
+                "SELECT active_passenger_flag FROM booking_seats WHERE id = ?", Byte.class, bs1.getId()
+        );
         assertThat(expiredFlag).isNull();
+        assertThat(expiredPassengerFlag).isNull();
 
         BookingSeat bs2 = bookingSeatRepository.saveAndFlush(new BookingSeat(
                 b2, schedule, busA, seatA1, p2, new BigDecimal("650.00"), SeatAllocationStatus.HELD
         ));
+        BookingSeat p1Reassigned = bookingSeatRepository.saveAndFlush(new BookingSeat(
+                b1, schedule, busA, seatA2, p1, new BigDecimal("650.00"), SeatAllocationStatus.HELD
+        ));
         assertThat(bs2.getId()).isNotEqualTo(bs1.getId());
+        assertThat(p1Reassigned.getId()).isNotEqualTo(bs1.getId());
         assertThat(bookingSeatRepository.findBySchedule_IdAndActiveFlag(schedule.getId(), (byte) 1))
                 .extracting(BookingSeat::getId)
-                .containsExactly(bs2.getId());
+                .containsExactlyInAnyOrder(bs2.getId(), p1Reassigned.getId());
         assertThat(bookingSeatRepository.findByBooking_Id(b1.getId()))
                 .extracting(BookingSeat::getAllocationStatus)
-                .containsExactly(SeatAllocationStatus.EXPIRED);
+                .containsExactlyInAnyOrder(SeatAllocationStatus.EXPIRED, SeatAllocationStatus.HELD);
         assertThat(c1.getCode()).isNotEqualTo(c2.getCode());
+    }
+
+    @Test
+    void repeatableSeedSqlExecutesTwiceIdempotentlyAgainstMySql84() throws Exception {
+        String url = envOrThrow("MYSQL_IT_URL");
+        String migUser = envOrThrow("MYSQL_IT_MIGRATOR_USER");
+        String migPass = envOrThrow("MYSQL_IT_MIGRATOR_PASSWORD");
+
+        ResourceDatabasePopulator populator = new ResourceDatabasePopulator(
+                new ClassPathResource("db/seed/R__seed_dev_sample_data.sql")
+        );
+
+        try (Connection conn = DriverManager.getConnection(url, migUser, migPass)) {
+            populator.populate(conn);
+            int citiesFirst = countTable("cities");
+            int operatorsFirst = countTable("bus_operators");
+            int busesFirst = countTable("buses");
+            int routesFirst = countTable("bus_routes");
+            int seatsFirst = countTable("seats");
+            int schedulesFirst = countTable("bus_schedules");
+
+            // Execute the EXACT SQL script a second time (bypassing Flyway checksum cache).
+            populator.populate(conn);
+            assertThat(countTable("cities")).isEqualTo(citiesFirst).isEqualTo(4);
+            assertThat(countTable("bus_operators")).isEqualTo(operatorsFirst).isEqualTo(2);
+            assertThat(countTable("buses")).isEqualTo(busesFirst).isEqualTo(2);
+            assertThat(countTable("bus_routes")).isEqualTo(routesFirst).isEqualTo(4);
+            assertThat(countTable("seats")).isEqualTo(seatsFirst).isEqualTo(16);
+            assertThat(countTable("bus_schedules")).isEqualTo(schedulesFirst).isGreaterThanOrEqualTo(3);
+
+            // Confirm all synthetic seed rows retain is_sample = TRUE and expected sample fare.
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM bus_operators WHERE is_sample = FALSE", Integer.class
+            )).isZero();
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM buses WHERE is_sample = FALSE", Integer.class
+            )).isZero();
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM bus_routes WHERE is_sample = FALSE", Integer.class
+            )).isZero();
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM bus_schedules WHERE is_sample = FALSE", Integer.class
+            )).isZero();
+            BigDecimal seededFare = jdbcTemplate.queryForObject(
+                    "SELECT s.base_fare_inr FROM bus_schedules s "
+                            + "JOIN bus_routes r ON s.route_id = r.id "
+                            + "JOIN cities o ON r.origin_city_id = o.id AND o.code = 'PNQ' "
+                            + "JOIN cities d ON r.destination_city_id = d.id AND d.code = 'BOM' "
+                            + "JOIN buses b ON s.bus_id = b.id AND b.registration_code = 'SAMPLE-BUS-001' "
+                            + "WHERE s.service_date = DATE('2026-12-28')",
+                    BigDecimal.class
+            );
+            assertThat(seededFare).isEqualByComparingTo("699.00");
+        }
+    }
+
+    private int countTable(String table) {
+        Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class);
+        return count == null ? 0 : count;
     }
 }

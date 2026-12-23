@@ -39,7 +39,7 @@ public class BookingSeat {
     private Seat seat;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "passenger_id", nullable = false, unique = true)
+    @JoinColumn(name = "passenger_id", nullable = false)
     private BookingPassenger passenger;
 
     @Column(name = "seat_fare_inr", nullable = false, precision = 10, scale = 2)
@@ -50,11 +50,14 @@ public class BookingSeat {
     private SeatAllocationStatus allocationStatus;
 
     /**
-     * MySQL stored generated column (1 when HELD/CONFIRMED, NULL otherwise).
+     * MySQL stored generated columns (1 when HELD/CONFIRMED, NULL otherwise).
      * Excluded from INSERT and UPDATE statements.
      */
     @Column(name = "active_flag", columnDefinition = "TINYINT", insertable = false, updatable = false)
     private Byte activeFlag;
+
+    @Column(name = "active_passenger_flag", columnDefinition = "TINYINT", insertable = false, updatable = false)
+    private Byte activePassengerFlag;
 
     protected BookingSeat() {}
 
@@ -85,6 +88,7 @@ public class BookingSeat {
     public BigDecimal getSeatFareInr() { return seatFareInr; }
     public SeatAllocationStatus getAllocationStatus() { return allocationStatus; }
     public Byte getActiveFlag() { return activeFlag; }
+    public Byte getActivePassengerFlag() { return activePassengerFlag; }
 
     public void setAllocationStatus(SeatAllocationStatus allocationStatus) {
         this.allocationStatus = allocationStatus;

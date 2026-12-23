@@ -4,6 +4,11 @@ All notable changes to Routevya will be documented in this file.
 
 ## [0.3.0-alpha] - 2026-12-23 — Phase 3A Database Foundation
 
+### Fixed (PR #2 Review)
+- Added `bookings` `UNIQUE(id, schedule_id)` and `booking_seats` composite FK `fk_bseats_booking_schedule (booking_id, schedule_id)` preventing mismatched schedule allocations on the same bus.
+- Replaced unconditional `UNIQUE(passenger_id)` with stored generated `active_passenger_flag` and `UNIQUE(passenger_id, active_passenger_flag)` so passengers cannot hold multiple active seats while preserving released/expired allocation history and supporting reassignment.
+- Added explicit double-execution MySQL 8.4 test of `R__seed_dev_sample_data.sql` via `ResourceDatabasePopulator` (bypassing Flyway checksum caching) and constraint-name assertions for all composite FKs/unique keys.
+
 ### Added
 - Flyway migration `V2__create_booking_schema.sql` (MySQL 8.4 / InnoDB / `utf8mb4`): 9 tables with `DECIMAL(10,2)` INR amounts, `DATETIME(3)` UTC columns, `CHECK` constraints, `UNIQUE(bus_id, departure_at_utc)`, composite FKs (same-booking passenger, same-bus schedule/seat), `UNIQUE(passenger_id)`, stored generated `active_flag`, and `UNIQUE(schedule_id, seat_id, active_flag)`. `V1__init_baseline.sql` preserved unchanged.
 - Development-only repeatable seed script `db/seed/R__seed_dev_sample_data.sql` + `application-dev.yml` (fictitious operators only, `is_sample = TRUE`, MySQL 8.4 row-alias syntax, zero deprecated `VALUES()`).

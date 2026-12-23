@@ -31,9 +31,13 @@ Key integrity guarantees enforced at MySQL 8.4 level:
 - `service_date` (`DATE`) represents the traveler-facing `Asia/Kolkata` calendar date.
 - `bus_schedules`: `UNIQUE(id, bus_id)` and `UNIQUE(bus_id, departure_at_utc)`.
 - `seats`: `UNIQUE(bus_id, seat_code)` and `UNIQUE(id, bus_id)`.
-- `bookings`: `display_code` (`UNIQUE`, human label only) and `access_token_hash` (`CHAR(64) UNIQUE`, SHA-256 hash placeholder for Phase 3C/3D).
+- `bookings`: `display_code` (`UNIQUE`, human label only), `access_token_hash` (`CHAR(64) UNIQUE`, SHA-256 hash placeholder for Phase 3C/3D), and `UNIQUE(id, schedule_id)`.
 - `booking_passengers`: `UNIQUE(booking_id, id)`.
-- `booking_seats`: composite FKs `(booking_id, passenger_id)`, `(schedule_id, bus_id)`, `(seat_id, bus_id)`, `UNIQUE(passenger_id)`, stored generated `active_flag` (`1` for `HELD`/`CONFIRMED`, else `NULL`), and `UNIQUE(schedule_id, seat_id, active_flag)`.
+- `booking_seats`:
+  - Composite FK `(booking_id, schedule_id) REFERENCES bookings (id, schedule_id)` prevents assigning a seat from Schedule B to a booking created for Schedule A (even on the same bus).
+  - Composite FKs `(booking_id, passenger_id)`, `(schedule_id, bus_id)`, and `(seat_id, bus_id)`.
+  - Stored generated **`active_flag`** (`1` for `HELD`/`CONFIRMED`, `NULL` for `RELEASED`/`EXPIRED`) with `UNIQUE(schedule_id, seat_id, active_flag)` prevents duplicate active seat holds while keeping history.
+  - Stored generated **`active_passenger_flag`** (`1` for `HELD`/`CONFIRMED`, `NULL` for `RELEASED`/`EXPIRED`) with `UNIQUE(passenger_id, active_passenger_flag)` prevents one passenger from holding multiple active seats simultaneously while preserving released/expired history and allowing seat reassignment.
 
 ## Development-Only Sample Data (`db/seed/R__seed_dev_sample_data.sql`)
 

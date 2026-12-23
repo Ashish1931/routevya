@@ -119,6 +119,8 @@ CREATE TABLE bookings (
     PRIMARY KEY (id),
     CONSTRAINT uk_bookings_display_code UNIQUE (display_code),
     CONSTRAINT uk_bookings_access_token_hash UNIQUE (access_token_hash),
+    -- Composite key enables FK enforcement that booking_seats.schedule_id matches bookings.schedule_id.
+    CONSTRAINT uk_bookings_id_schedule UNIQUE (id, schedule_id),
     CONSTRAINT fk_bookings_schedule FOREIGN KEY (schedule_id) REFERENCES bus_schedules (id),
     CONSTRAINT chk_bookings_status CHECK (status IN ('DRAFT', 'EXPIRED', 'CANCELLED', 'CONFIRMED')),
     CONSTRAINT chk_bookings_amount_non_negative CHECK (total_amount_inr >= 0),
@@ -150,15 +152,21 @@ CREATE TABLE booking_seats (
     passenger_id      BIGINT        NOT NULL,
     seat_fare_inr     DECIMAL(10,2) NOT NULL,
     allocation_status VARCHAR(20)   NOT NULL,
-    -- Stored generated column: 1 for active allocations, NULL for released/expired rows.
-    -- MySQL UNIQUE permits multiple NULLs, keeping audit history while preventing double holds.
-    active_flag       TINYINT       AS (
+    -- Stored generated columns: 1 for active allocations, NULL for released/expired rows.
+    -- MySQL UNIQUE permits multiple NULLs, preserving audit history while preventing
+    -- duplicate active seat holds and multiple active seats per passenger.
+    active_flag           TINYINT       AS (
+        CASE WHEN allocation_status IN ('HELD', 'CONFIRMED') THEN 1 ELSE NULL END
+    ) STORED,
+    active_passenger_flag TINYINT       AS (
         CASE WHEN allocation_status IN ('HELD', 'CONFIRMED') THEN 1 ELSE NULL END
     ) STORED,
     PRIMARY KEY (id),
-    CONSTRAINT uk_bseats_passenger UNIQUE (passenger_id),
+    CONSTRAINT uk_bseats_active_passenger UNIQUE (passenger_id, active_passenger_flag),
     CONSTRAINT uk_bseats_active_seat UNIQUE (schedule_id, seat_id, active_flag),
     CONSTRAINT fk_bseats_booking FOREIGN KEY (booking_id) REFERENCES bookings (id),
+    CONSTRAINT fk_bseats_booking_schedule FOREIGN KEY (booking_id, schedule_id)
+        REFERENCES bookings (id, schedule_id),
     CONSTRAINT fk_bseats_booking_passenger FOREIGN KEY (booking_id, passenger_id)
         REFERENCES booking_passengers (booking_id, id),
     CONSTRAINT fk_bseats_schedule_bus FOREIGN KEY (schedule_id, bus_id)

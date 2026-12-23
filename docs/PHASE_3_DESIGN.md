@@ -144,11 +144,24 @@ erDiagram
      REFERENCES booking_passengers (booking_id, id)
    ```
    Guarantees at the **database level** that a passenger assigned to a seat belongs to the **exact same booking** as the `booking_seats` row—impossible to cross-link a passenger from Booking A onto Booking B.
-2. **One seat per passenger:**
+2. **One active seat per passenger (history preserved):**
    ```sql
-   CONSTRAINT uk_bseats_passenger UNIQUE (passenger_id)
+   active_passenger_flag TINYINT AS (
+     CASE WHEN allocation_status IN ('HELD', 'CONFIRMED') THEN 1 ELSE NULL END
+   ) STORED,
+   CONSTRAINT uk_bseats_active_passenger UNIQUE (passenger_id, active_passenger_flag)
    ```
-   Guarantees a single `booking_passengers` row cannot be assigned to multiple seats accidentally. (If a traveler books two seats for two people, two distinct passenger rows are required; if one person deliberately purchases an extra seat in a future phase, the schema can evolve deliberately.)
+   Guarantees a passenger cannot hold two active seats simultaneously while permitting released/expired historical rows and clean seat reassignment.
+3. **Booking-seat schedule consistency:**
+   ```sql
+   -- On bookings:
+   CONSTRAINT uk_bookings_id_schedule UNIQUE (id, schedule_id)
+   -- On booking_seats:
+   CONSTRAINT fk_bseats_booking_schedule
+     FOREIGN KEY (booking_id, schedule_id)
+     REFERENCES bookings (id, schedule_id)
+   ```
+   Prevents a booking for Schedule A from referencing a seat allocation on Schedule B (even when both schedules share the same bus).
 3. **Seat belongs to the schedule's bus:**
    ```sql
    CONSTRAINT fk_bseats_schedule_bus
