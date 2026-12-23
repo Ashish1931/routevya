@@ -8,12 +8,12 @@ Repository: [https://github.com/Ashish1931/routevya](https://github.com/Ashish19
 
 ## Current Phase
 
-**Phase 2 — Design System, Homepage & Hardening** (PR #1 targeting `development`, CI passing):
-- `/` — Responsive Routevya homepage with custom design system, sample route cards, validated search preview form, and Open Agentic Web roadmap.
-- `/status` — Live Spring Boot + MySQL 8.4 health diagnostic (verified locally: `status: UP`, `database.status: UP`, `product: MySQL`).
-- Database & security: ACL-protected temp option-file MySQL setup (`scripts/setup-local-mysql.ps1`), separated `routevya_app` (DML) and `routevya_migrator` (Flyway DDL) accounts verified against `bus_booking_db`, Flyway `V1` applied.
-- Automated CI: GitHub Actions frontend and backend jobs (`.github/workflows/ci.yml`) verified passing on PR #1.
-- Phase 3 design refined and awaiting approval: [docs/PHASE_3_DESIGN.md](docs/PHASE_3_DESIGN.md) (no Phase 3 code implemented yet).
+**Phase 3A — Database Foundation** (branch `feature/phase-3a-database-foundation`, targeting `development` after PR #1 merged):
+- Flyway `V2__create_booking_schema.sql` (9 MySQL 8.4 tables with composite integrity constraints, UTC `DATETIME(3)`, and stored generated `active_flag`).
+- 9 JPA entities, 7 enums, 9 repositories, and authoritative UTC `Clock` (`TimeConfig`).
+- Dev-only sample seed data (`db/seed/R__seed_dev_sample_data.sql`) activated only by `SPRING_PROFILES_ACTIVE=dev`.
+- Real MySQL 8.4 integration tests (`MySqlSchemaIntegrationTest`) and GitHub Actions `mysql-integration` CI job.
+- No REST search/booking controllers, token services, payments, or frontend booking integration yet (deferred to Phases 3B–3E).
 
 ## Repository Structure
 

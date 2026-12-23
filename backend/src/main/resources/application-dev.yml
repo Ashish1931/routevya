@@ -1,0 +1,7 @@
+# Development-only overrides: loads synthetic sample data from db/seed.
+# Production MUST NOT activate the `dev` profile.
+spring:
+  flyway:
+    locations:
+      - classpath:db/migration
+      - classpath:db/seed

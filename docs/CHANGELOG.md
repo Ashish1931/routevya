@@ -2,6 +2,20 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.3.0-alpha] - 2026-12-23 — Phase 3A Database Foundation
+
+### Added
+- Flyway migration `V2__create_booking_schema.sql` (MySQL 8.4 / InnoDB / `utf8mb4`): 9 tables with `DECIMAL(10,2)` INR amounts, `DATETIME(3)` UTC columns, `CHECK` constraints, `UNIQUE(bus_id, departure_at_utc)`, composite FKs (same-booking passenger, same-bus schedule/seat), `UNIQUE(passenger_id)`, stored generated `active_flag`, and `UNIQUE(schedule_id, seat_id, active_flag)`. `V1__init_baseline.sql` preserved unchanged.
+- Development-only repeatable seed script `db/seed/R__seed_dev_sample_data.sql` + `application-dev.yml` (fictitious operators only, `is_sample = TRUE`, MySQL 8.4 row-alias syntax, zero deprecated `VALUES()`).
+- 7 enums, 9 unidirectional JPA entities (`BigDecimal`, `LocalDate`, `Instant`, `insertable=false, updatable=false` for `active_flag`), and 9 focused Spring Data JPA repositories.
+- `TimeConfig` providing authoritative UTC `Clock` bean and `TRAVEL_ZONE = Asia/Kolkata`.
+- `TimeConfigTest` and real MySQL 8.4 `MySqlSchemaIntegrationTest` (V1→V2 upgrade, Hibernate `ddl-auto=validate`, constraint enforcement, active_flag re-hold, non-UTC JVM UTC round-trip).
+- GitHub Actions `mysql-integration` CI job running `mysql:8.4` with separated DML `routevya_app` and DDL `routevya_migrator` accounts.
+
+### Changed
+- Standardized JDBC/Hibernate timezone configuration to UTC (`connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true`, `hibernate.jdbc.time_zone=UTC`).
+- Updated H2 `application-test.yml` to `flyway.enabled=false` + `ddl-auto=create-drop` (unit/context only; real Flyway V1→V2 runs on MySQL 8.4).
+
 ## [0.2.2] - 2026-12-23 — Phase 3 Design Refinement & Verified Status Sync
 
 ### Changed (Documentation Only — No Application Code Changed)

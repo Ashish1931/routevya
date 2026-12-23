@@ -17,7 +17,7 @@ class BusBookingApplicationTests {
     private HealthService healthService;
 
     @Test
-    void contextLoadsAndFlywayRunsSuccessfully() {
+    void contextLoadsAndReportsHealthUp() {
         HealthResponse health = healthService.getHealth();
         assertThat(health.status()).isEqualTo("UP");
         assertThat(health.database().status()).isEqualTo("UP");

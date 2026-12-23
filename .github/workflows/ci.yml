@@ -37,7 +37,7 @@ jobs:
         run: npm run build
 
   backend:
-    name: Backend (Java 17 & Tests)
+    name: Backend (Java 17 & Unit/H2 Tests)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -59,3 +59,69 @@ jobs:
 
       - name: Run unit and H2 context tests
         run: ./mvnw test
+
+  mysql-integration:
+    name: Backend (MySQL 8.4 Schema & Constraint IT)
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci_root_only_ephemeral
+          MYSQL_DATABASE: bus_booking_db
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pci_root_only_ephemeral"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    env:
+      MYSQL_IT_ENABLED: 'true'
+      MYSQL_IT_URL: jdbc:mysql://127.0.0.1:3306/bus_booking_db?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+      MYSQL_IT_UPGRADE_URL: jdbc:mysql://127.0.0.1:3306/bus_booking_upgrade_it?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+      MYSQL_IT_APP_USER: routevya_app
+      MYSQL_IT_APP_PASSWORD: ci_app_only_ephemeral
+      MYSQL_IT_MIGRATOR_USER: routevya_migrator
+      MYSQL_IT_MIGRATOR_PASSWORD: ci_migrator_only_ephemeral
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Provision separated least-privilege MySQL 8.4 accounts
+        run: |
+          TMP_CNF="$(mktemp)"
+          chmod 600 "$TMP_CNF"
+          trap 'rm -f "$TMP_CNF"' EXIT
+          cat > "$TMP_CNF" <<EOF
+          [client]
+          user=root
+          password=ci_root_only_ephemeral
+          host=127.0.0.1
+          port=3306
+          protocol=TCP
+          EOF
+          mysql --defaults-extra-file="$TMP_CNF" <<'SQL'
+          CREATE DATABASE IF NOT EXISTS bus_booking_upgrade_it
+            CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+          CREATE USER 'routevya_app'@'%' IDENTIFIED BY 'ci_app_only_ephemeral';
+          CREATE USER 'routevya_migrator'@'%' IDENTIFIED BY 'ci_migrator_only_ephemeral';
+          GRANT SELECT, INSERT, UPDATE, DELETE ON bus_booking_db.* TO 'routevya_app'@'%';
+          GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES ON bus_booking_db.* TO 'routevya_migrator'@'%';
+          GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES ON bus_booking_upgrade_it.* TO 'routevya_migrator'@'%';
+          FLUSH PRIVILEGES;
+          SQL
+
+      - name: Run MySQL 8.4 integration test
+        working-directory: backend
+        run: |
+          chmod +x mvnw
+          ./mvnw test -Dtest=MySqlSchemaIntegrationTest
