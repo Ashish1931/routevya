@@ -3,6 +3,7 @@ package com.busbooking.integration;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.busbooking.BusBookingApplication;
 import com.busbooking.entity.Booking;
 import com.busbooking.entity.BookingPassenger;
 import com.busbooking.entity.BookingSeat;
@@ -61,6 +62,8 @@ class MySqlSchemaIntegrationTest {
 
     @DynamicPropertySource
     static void registerMySqlProperties(DynamicPropertyRegistry registry) {
+        // Mirror BusBookingApplication startup ordering before Flyway loads Connector/J.
+        BusBookingApplication.ensureUtcDefaultTimezone();
         String url = envOrThrow("MYSQL_IT_URL");
         String upgradeUrl = System.getenv("MYSQL_IT_UPGRADE_URL");
 
@@ -179,11 +182,6 @@ class MySqlSchemaIntegrationTest {
                 "SELECT DATE_FORMAT(departure_at_utc, '%Y-%m-%dT%H:%i:%s.%f') FROM bus_schedules WHERE id = ?",
                 String.class, schedule.getId()
         );
-        String sessionTz = jdbcTemplate.queryForObject("SELECT @@session.time_zone", String.class);
-        System.out.println("DEBUG_TZ jvm=" + TimeZone.getDefault().getID()
-                + " session=" + sessionTz
-                + " rawServiceDate=" + rawServiceDate
-                + " rawDepUtc=" + rawDepUtc);
         BusSchedule reloaded = scheduleRepository.findById(schedule.getId()).orElseThrow();
         assertThat(rawServiceDate).isEqualTo("2027-01-10");
         assertThat(rawDepUtc).isEqualTo("2027-01-10T01:30:00.123000");
