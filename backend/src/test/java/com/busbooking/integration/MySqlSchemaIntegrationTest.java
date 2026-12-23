@@ -1,0 +1,402 @@
+package com.busbooking.integration;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.busbooking.BusBookingApplication;
+import com.busbooking.entity.Booking;
+import com.busbooking.entity.BookingPassenger;
+import com.busbooking.entity.BookingSeat;
+import com.busbooking.entity.Bus;
+import com.busbooking.entity.BusOperator;
+import com.busbooking.entity.BusRoute;
+import com.busbooking.entity.BusSchedule;
+import com.busbooking.entity.City;
+import com.busbooking.entity.Seat;
+import com.busbooking.entity.enums.BookingStatus;
+import com.busbooking.entity.enums.PassengerGender;
+import com.busbooking.entity.enums.ScheduleStatus;
+import com.busbooking.entity.enums.SeatAllocationStatus;
+import com.busbooking.entity.enums.SeatDeck;
+import com.busbooking.entity.enums.SeatType;
+import com.busbooking.repository.BookingPassengerRepository;
+import com.busbooking.repository.BookingRepository;
+import com.busbooking.repository.BookingSeatRepository;
+import com.busbooking.repository.BusOperatorRepository;
+import com.busbooking.repository.BusRepository;
+import com.busbooking.repository.BusRouteRepository;
+import com.busbooking.repository.BusScheduleRepository;
+import com.busbooking.repository.CityRepository;
+import com.busbooking.repository.SeatRepository;
+import jakarta.persistence.EntityManager;
+import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.TimeZone;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+/**
+ * Real MySQL 8.4 integration tests verifying:
+ * - Flyway V1 -> V2 schema migration (and dev-only seed repeatability)
+ * - Hibernate ddl-auto=validate against the Flyway-managed schema
+ * - Composite FKs, unique constraints, generated active_flag behavior
+ * - UTC DATETIME(3) persistence under a non-UTC JVM timezone (Asia/Kolkata)
+ * - Repository queries using the DML-only routevya_app runtime account
+ *
+ * Enabled only when MYSQL_IT_ENABLED=true so standard H2 tests stay self-contained.
+ */
+@SpringBootTest
+@EnabledIfEnvironmentVariable(named = "MYSQL_IT_ENABLED", matches = "true")
+class MySqlSchemaIntegrationTest {
+
+    @DynamicPropertySource
+    static void registerMySqlProperties(DynamicPropertyRegistry registry) {
+        // Mirror BusBookingApplication startup ordering before Flyway loads Connector/J.
+        BusBookingApplication.ensureUtcDefaultTimezone();
+        String url = envOrThrow("MYSQL_IT_URL");
+        String upgradeUrl = System.getenv("MYSQL_IT_UPGRADE_URL");
+
+        // Explicitly prove V1 -> V2 migration upgrade on a fresh V1 database if configured.
+        if (upgradeUrl != null && !upgradeUrl.isBlank()) {
+            String migUser = envOrThrow("MYSQL_IT_MIGRATOR_USER");
+            String migPass = envOrThrow("MYSQL_IT_MIGRATOR_PASSWORD");
+            Flyway v1Only = Flyway.configure()
+                    .dataSource(upgradeUrl, migUser, migPass)
+                    .locations("classpath:db/migration")
+                    .target("1")
+                    .load();
+            v1Only.migrate();
+            assertThat(v1Only.info().current().getVersion().getVersion()).isEqualTo("1");
+
+            Flyway v2Upgrade = Flyway.configure()
+                    .dataSource(upgradeUrl, migUser, migPass)
+                    .locations("classpath:db/migration", "classpath:db/seed")
+                    .load();
+            v2Upgrade.migrate();
+            assertThat(v2Upgrade.info().current().getVersion().getVersion()).isEqualTo("2");
+            // Verify repeatable seed runs cleanly a second time without errors.
+            v2Upgrade.migrate();
+        }
+
+        registry.add("spring.datasource.url", () -> url);
+        registry.add("spring.datasource.username", () -> envOrThrow("MYSQL_IT_APP_USER"));
+        registry.add("spring.datasource.password", () -> envOrThrow("MYSQL_IT_APP_PASSWORD"));
+        registry.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
+        registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
+        registry.add("spring.jpa.properties.hibernate.jdbc.time_zone", () -> "UTC");
+        registry.add("spring.flyway.enabled", () -> "true");
+        registry.add("spring.flyway.url", () -> url);
+        registry.add("spring.flyway.user", () -> envOrThrow("MYSQL_IT_MIGRATOR_USER"));
+        registry.add("spring.flyway.password", () -> envOrThrow("MYSQL_IT_MIGRATOR_PASSWORD"));
+        registry.add("spring.flyway.locations", () -> "classpath:db/migration,classpath:db/seed");
+    }
+
+    private static String envOrThrow(String key) {
+        String value = System.getenv(key);
+        if (value == null || value.isBlank()) {
+            throw new IllegalStateException("Missing required env var for MySQL IT: " + key);
+        }
+        return value;
+    }
+
+    @Autowired private Clock clock;
+    @Autowired private EntityManager entityManager;
+    @Autowired private JdbcTemplate jdbcTemplate;
+    @Autowired private CityRepository cityRepository;
+    @Autowired private BusOperatorRepository operatorRepository;
+    @Autowired private BusRepository busRepository;
+    @Autowired private BusRouteRepository routeRepository;
+    @Autowired private BusScheduleRepository scheduleRepository;
+    @Autowired private SeatRepository seatRepository;
+    @Autowired private BookingRepository bookingRepository;
+    @Autowired private BookingPassengerRepository passengerRepository;
+    @Autowired private BookingSeatRepository bookingSeatRepository;
+
+    @Test
+    void schemaContainsAllNineTablesAndSeedIsMarkedSample() {
+        List<String> tables = jdbcTemplate.queryForList(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()",
+                String.class
+        );
+        assertThat(tables).contains(
+                "platform_metadata",
+                "cities",
+                "bus_operators",
+                "buses",
+                "bus_routes",
+                "bus_schedules",
+                "seats",
+                "bookings",
+                "booking_passengers",
+                "booking_seats"
+        );
+        assertThat(cityRepository.findByCode("PNQ")).isPresent();
+        assertThat(routeRepository.findByOriginCity_CodeAndDestinationCity_Code("PNQ", "BOM")).isPresent();
+        assertThat(operatorRepository.findByCode("SAMPLE_OP_DEMO_EXP"))
+                .get()
+                .extracting(BusOperator::isSample)
+                .isEqualTo(true);
+    }
+
+    @Test
+    void enforcesUniqueCompositeForeignKeysActiveFlagExpiryAndUtcRoundTrip() {
+        // Unique cities.code
+        assertThatThrownBy(() -> cityRepository.saveAndFlush(new City("PNQ", "Duplicate", "MH", true)))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        City c1 = cityRepository.findByCode("PNQ").orElseThrow();
+        City c2 = cityRepository.findByCode("BOM").orElseThrow();
+        BusRoute route = routeRepository.findByOriginCity_CodeAndDestinationCity_Code("PNQ", "BOM").orElseThrow();
+        Bus busA = busRepository.findByRegistrationCode("SAMPLE-BUS-001").orElseThrow();
+        Bus busB = busRepository.findByRegistrationCode("SAMPLE-BUS-002").orElseThrow();
+        Seat seatA1 = seatRepository.findByBus_IdAndSeatCode(busA.getId(), "L1").orElseThrow();
+        Seat seatA2 = seatRepository.findByBus_IdAndSeatCode(busA.getId(), "L2").orElseThrow();
+        Seat seatB1 = seatRepository.findByBus_IdAndSeatCode(busB.getId(), "1A").orElseThrow();
+
+        // UTC DATETIME(3) and LocalDate round-trip (BusBookingApplication enforces UTC JVM default,
+        // so starting with -Duser.timezone=Asia/Kolkata still persists exact UTC and IST calendar date).
+        Instant depUtc = Instant.parse("2027-01-10T01:30:00.123Z");
+        Instant arrUtc = Instant.parse("2027-01-10T05:00:00.456Z");
+        BusSchedule schedule = scheduleRepository.saveAndFlush(new BusSchedule(
+                route, busA, LocalDate.of(2027, 1, 10),
+                depUtc, arrUtc, new BigDecimal("650.00"), ScheduleStatus.SCHEDULED, true
+        ));
+        entityManager.clear();
+        // Verify raw stored MySQL values FIRST so we distinguish write vs read shifts
+        String rawServiceDate = jdbcTemplate.queryForObject(
+                "SELECT CAST(service_date AS CHAR) FROM bus_schedules WHERE id = ?",
+                String.class, schedule.getId()
+        );
+        String rawDepUtc = jdbcTemplate.queryForObject(
+                "SELECT DATE_FORMAT(departure_at_utc, '%Y-%m-%dT%H:%i:%s.%f') FROM bus_schedules WHERE id = ?",
+                String.class, schedule.getId()
+        );
+        BusSchedule reloaded = scheduleRepository.findById(schedule.getId()).orElseThrow();
+        assertThat(rawServiceDate).isEqualTo("2027-01-10");
+        assertThat(rawDepUtc).isEqualTo("2027-01-10T01:30:00.123000");
+        assertThat(reloaded.getDepartureAtUtc()).isEqualTo(depUtc);
+        assertThat(reloaded.getArrivalAtUtc()).isEqualTo(arrUtc);
+        assertThat(reloaded.getServiceDate()).isEqualTo(LocalDate.of(2027, 1, 10));
+
+        // Verify UTC Instant reads remain accurate even if JVM timezone changes to Asia/Kolkata
+        TimeZone originalTz = TimeZone.getDefault();
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("Asia/Kolkata"));
+            assertThat(clock.instant()).isNotNull();
+            assertThat(clock.getZone().getId()).isEqualTo("Z");
+            entityManager.clear();
+            BusSchedule reloadedIst = scheduleRepository.findById(schedule.getId()).orElseThrow();
+            assertThat(reloadedIst.getDepartureAtUtc()).isEqualTo(depUtc);
+            assertThat(reloadedIst.getArrivalAtUtc()).isEqualTo(arrUtc);
+        } finally {
+            TimeZone.setDefault(originalTz);
+        }
+
+        // Verify duplicate (bus_id, departure_at_utc) rejected
+        assertThatThrownBy(() -> scheduleRepository.saveAndFlush(new BusSchedule(
+                route, busA, LocalDate.of(2027, 1, 10),
+                depUtc, arrUtc, new BigDecimal("650.00"), ScheduleStatus.SCHEDULED, true
+        ))).isInstanceOf(DataIntegrityViolationException.class);
+
+        // Verify duplicate (bus_id, seat_code) rejected
+        assertThatThrownBy(() -> seatRepository.saveAndFlush(
+                new Seat(busA, "L1", SeatDeck.LOWER, SeatType.SLEEPER, 1, 1)
+        )).isInstanceOf(DataIntegrityViolationException.class);
+
+        // Verify repository lookup on schedule
+        assertThat(scheduleRepository.findByRoute_IdAndServiceDateAndStatus(
+                route.getId(), LocalDate.of(2027, 1, 10), ScheduleStatus.SCHEDULED
+        )).extracting(BusSchedule::getId).contains(schedule.getId());
+
+        // Create two booking drafts with distinct synthetic hashes
+        Instant now = Instant.now(clock).truncatedTo(ChronoUnit.MILLIS);
+        Instant expires = now.plus(15, ChronoUnit.MINUTES);
+        String hash1 = "a".repeat(64);
+        String hash2 = "b".repeat(64);
+        Booking b1 = bookingRepository.saveAndFlush(new Booking(
+                "RV-IT-0001", hash1, schedule, BookingStatus.DRAFT,
+                "it1@example.com", "+910000000001", new BigDecimal("650.00"), now, expires, true
+        ));
+        Booking b2 = bookingRepository.saveAndFlush(new Booking(
+                "RV-IT-0002", hash2, schedule, BookingStatus.DRAFT,
+                "it2@example.com", "+910000000002", new BigDecimal("650.00"), now, expires, true
+        ));
+
+        // Verify opaque hash & expiry queries
+        assertThat(bookingRepository.findByAccessTokenHash(hash1)).isPresent();
+        assertThat(bookingRepository.findByDisplayCode("RV-IT-0001")).isPresent();
+        assertThat(bookingRepository.findByStatusAndExpiresAtUtcLessThanEqual(
+                BookingStatus.DRAFT, expires.plusSeconds(1)
+        )).extracting(Booking::getId).contains(b1.getId(), b2.getId());
+
+        // Duplicate display_code & access_token_hash rejected
+        assertThatThrownBy(() -> bookingRepository.saveAndFlush(new Booking(
+                "RV-IT-0001", "c".repeat(64), schedule, BookingStatus.DRAFT,
+                "dup@example.com", "+910000000003", new BigDecimal("650.00"), now, expires, true
+        ))).isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> bookingRepository.saveAndFlush(new Booking(
+                "RV-IT-0003", hash1, schedule, BookingStatus.DRAFT,
+                "dup@example.com", "+910000000003", new BigDecimal("650.00"), now, expires, true
+        ))).isInstanceOf(DataIntegrityViolationException.class);
+
+        BookingPassenger p1 = passengerRepository.saveAndFlush(
+                new BookingPassenger(b1, "Test Passenger One", 28, PassengerGender.FEMALE)
+        );
+        BookingPassenger p2 = passengerRepository.saveAndFlush(
+                new BookingPassenger(b2, "Test Passenger Two", 31, PassengerGender.MALE)
+        );
+
+        // Hold Seat A1 for Booking 1 -> generated active_flag must be 1
+        BookingSeat bs1 = bookingSeatRepository.saveAndFlush(new BookingSeat(
+                b1, schedule, busA, seatA1, p1, new BigDecimal("650.00"), SeatAllocationStatus.HELD
+        ));
+        Byte activeFlag = jdbcTemplate.queryForObject(
+                "SELECT active_flag FROM booking_seats WHERE id = ?", Byte.class, bs1.getId()
+        );
+        assertThat(activeFlag).isEqualTo((byte) 1);
+        assertThat(bookingSeatRepository.findBySchedule_IdAndActiveFlag(schedule.getId(), (byte) 1))
+                .extracting(BookingSeat::getId)
+                .containsExactly(bs1.getId());
+
+        // Duplicate active hold on same (schedule, seat) rejected by uk_bseats_active_seat
+        assertThatThrownBy(() -> bookingSeatRepository.saveAndFlush(new BookingSeat(
+                b2, schedule, busA, seatA1, p2, new BigDecimal("650.00"), SeatAllocationStatus.HELD
+        ))).isInstanceOf(DataIntegrityViolationException.class);
+
+        // Cross-booking passenger assignment rejected by fk_bseats_booking_passenger
+        assertThatThrownBy(() -> bookingSeatRepository.saveAndFlush(new BookingSeat(
+                b1, schedule, busA, seatA2, p2, new BigDecimal("650.00"), SeatAllocationStatus.HELD
+        )))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("fk_bseats_booking_passenger");
+
+        // Same passenger assigned to a second active seat rejected by uk_bseats_active_passenger
+        assertThatThrownBy(() -> bookingSeatRepository.saveAndFlush(new BookingSeat(
+                b1, schedule, busA, seatA2, p1, new BigDecimal("650.00"), SeatAllocationStatus.HELD
+        )))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("uk_bseats_active_passenger");
+
+        // Seat from wrong bus rejected by fk_bseats_seat_bus / fk_bseats_schedule_bus
+        assertThatThrownBy(() -> bookingSeatRepository.saveAndFlush(new BookingSeat(
+                b2, schedule, busA, seatB1, p2, new BigDecimal("650.00"), SeatAllocationStatus.HELD
+        )))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("fk_bseats_seat_bus");
+
+        // Booking-seat schedule mismatch (same bus, different schedule) rejected by fk_bseats_booking_schedule
+        BusSchedule scheduleB = scheduleRepository.saveAndFlush(new BusSchedule(
+                route, busA, LocalDate.of(2027, 1, 10),
+                depUtc.plus(4, ChronoUnit.HOURS), arrUtc.plus(4, ChronoUnit.HOURS),
+                new BigDecimal("650.00"), ScheduleStatus.SCHEDULED, true
+        ));
+        assertThatThrownBy(() -> bookingSeatRepository.saveAndFlush(new BookingSeat(
+                b2, scheduleB, busA, seatA2, p2, new BigDecimal("650.00"), SeatAllocationStatus.HELD
+        )))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("fk_bseats_booking_schedule");
+
+        // Release/expire Booking 1's seat -> active_flag and active_passenger_flag both flip to NULL,
+        // audit row retained, seat re-holdable by Booking 2, AND passenger 1 can hold a new seat (seatA2).
+        bs1.setAllocationStatus(SeatAllocationStatus.EXPIRED);
+        bookingSeatRepository.saveAndFlush(bs1);
+        Byte expiredFlag = jdbcTemplate.queryForObject(
+                "SELECT active_flag FROM booking_seats WHERE id = ?", Byte.class, bs1.getId()
+        );
+        Byte expiredPassengerFlag = jdbcTemplate.queryForObject(
+                "SELECT active_passenger_flag FROM booking_seats WHERE id = ?", Byte.class, bs1.getId()
+        );
+        assertThat(expiredFlag).isNull();
+        assertThat(expiredPassengerFlag).isNull();
+
+        BookingSeat bs2 = bookingSeatRepository.saveAndFlush(new BookingSeat(
+                b2, schedule, busA, seatA1, p2, new BigDecimal("650.00"), SeatAllocationStatus.HELD
+        ));
+        BookingSeat p1Reassigned = bookingSeatRepository.saveAndFlush(new BookingSeat(
+                b1, schedule, busA, seatA2, p1, new BigDecimal("650.00"), SeatAllocationStatus.HELD
+        ));
+        assertThat(bs2.getId()).isNotEqualTo(bs1.getId());
+        assertThat(p1Reassigned.getId()).isNotEqualTo(bs1.getId());
+        assertThat(bookingSeatRepository.findBySchedule_IdAndActiveFlag(schedule.getId(), (byte) 1))
+                .extracting(BookingSeat::getId)
+                .containsExactlyInAnyOrder(bs2.getId(), p1Reassigned.getId());
+        assertThat(bookingSeatRepository.findByBooking_Id(b1.getId()))
+                .extracting(BookingSeat::getAllocationStatus)
+                .containsExactlyInAnyOrder(SeatAllocationStatus.EXPIRED, SeatAllocationStatus.HELD);
+        assertThat(c1.getCode()).isNotEqualTo(c2.getCode());
+    }
+
+    @Test
+    void repeatableSeedSqlExecutesTwiceIdempotentlyAgainstMySql84() throws Exception {
+        String url = envOrThrow("MYSQL_IT_URL");
+        String migUser = envOrThrow("MYSQL_IT_MIGRATOR_USER");
+        String migPass = envOrThrow("MYSQL_IT_MIGRATOR_PASSWORD");
+
+        ResourceDatabasePopulator populator = new ResourceDatabasePopulator(
+                new ClassPathResource("db/seed/R__seed_dev_sample_data.sql")
+        );
+
+        try (Connection conn = DriverManager.getConnection(url, migUser, migPass)) {
+            populator.populate(conn);
+            int citiesFirst = countTable("cities");
+            int operatorsFirst = countTable("bus_operators");
+            int busesFirst = countTable("buses");
+            int routesFirst = countTable("bus_routes");
+            int seatsFirst = countTable("seats");
+            int schedulesFirst = countTable("bus_schedules");
+
+            // Execute the EXACT SQL script a second time (bypassing Flyway checksum cache).
+            populator.populate(conn);
+            assertThat(countTable("cities")).isEqualTo(citiesFirst).isEqualTo(4);
+            assertThat(countTable("bus_operators")).isEqualTo(operatorsFirst).isEqualTo(2);
+            assertThat(countTable("buses")).isEqualTo(busesFirst).isEqualTo(2);
+            assertThat(countTable("bus_routes")).isEqualTo(routesFirst).isEqualTo(4);
+            assertThat(countTable("seats")).isEqualTo(seatsFirst).isEqualTo(16);
+            assertThat(countTable("bus_schedules")).isEqualTo(schedulesFirst).isGreaterThanOrEqualTo(3);
+
+            // Confirm all synthetic seed rows retain is_sample = TRUE and expected sample fare.
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM bus_operators WHERE is_sample = FALSE", Integer.class
+            )).isZero();
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM buses WHERE is_sample = FALSE", Integer.class
+            )).isZero();
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM bus_routes WHERE is_sample = FALSE", Integer.class
+            )).isZero();
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM bus_schedules WHERE is_sample = FALSE", Integer.class
+            )).isZero();
+            BigDecimal seededFare = jdbcTemplate.queryForObject(
+                    "SELECT s.base_fare_inr FROM bus_schedules s "
+                            + "JOIN bus_routes r ON s.route_id = r.id "
+                            + "JOIN cities o ON r.origin_city_id = o.id AND o.code = 'PNQ' "
+                            + "JOIN cities d ON r.destination_city_id = d.id AND d.code = 'BOM' "
+                            + "JOIN buses b ON s.bus_id = b.id AND b.registration_code = 'SAMPLE-BUS-001' "
+                            + "WHERE s.service_date = DATE('2026-12-28')",
+                    BigDecimal.class
+            );
+            assertThat(seededFare).isEqualByComparingTo("699.00");
+        }
+    }
+
+    private int countTable(String table) {
+        Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class);
+        return count == null ? 0 : count;
+    }
+}

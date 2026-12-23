@@ -21,4 +21,26 @@
 
 ## Planned Phase 3 Domain Tables
 
-See the full Phase 3 technical design (ER diagram, constraints, locking, and APIs) in [PHASE_3_DESIGN.md](PHASE_3_DESIGN.md).
+## Phase 3A Schema Migration (`V2__create_booking_schema.sql`)
+
+Preserves `V1__init_baseline.sql` unchanged and adds all 9 InnoDB `utf8mb4` tables:
+- `cities`, `bus_operators`, `buses`, `bus_routes`, `bus_schedules`, `seats`, `bookings`, `booking_passengers`, `booking_seats`
+
+Key integrity guarantees enforced at MySQL 8.4 level:
+- `DECIMAL(10,2)` for INR amounts; `DATETIME(3)` UTC timestamps (`connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true`, `hibernate.jdbc.time_zone=UTC`, injected `Clock.systemUTC()`).
+- `service_date` (`DATE`) represents the traveler-facing `Asia/Kolkata` calendar date.
+- `bus_schedules`: `UNIQUE(id, bus_id)` and `UNIQUE(bus_id, departure_at_utc)`.
+- `seats`: `UNIQUE(bus_id, seat_code)` and `UNIQUE(id, bus_id)`.
+- `bookings`: `display_code` (`UNIQUE`, human label only), `access_token_hash` (`CHAR(64) UNIQUE`, SHA-256 hash placeholder for Phase 3C/3D), and `UNIQUE(id, schedule_id)`.
+- `booking_passengers`: `UNIQUE(booking_id, id)`.
+- `booking_seats`:
+  - Composite FK `(booking_id, schedule_id) REFERENCES bookings (id, schedule_id)` prevents assigning a seat from Schedule B to a booking created for Schedule A (even on the same bus).
+  - Composite FKs `(booking_id, passenger_id)`, `(schedule_id, bus_id)`, and `(seat_id, bus_id)`.
+  - Stored generated **`active_flag`** (`1` for `HELD`/`CONFIRMED`, `NULL` for `RELEASED`/`EXPIRED`) with `UNIQUE(schedule_id, seat_id, active_flag)` prevents duplicate active seat holds while keeping history.
+  - Stored generated **`active_passenger_flag`** (`1` for `HELD`/`CONFIRMED`, `NULL` for `RELEASED`/`EXPIRED`) with `UNIQUE(passenger_id, active_passenger_flag)` prevents one passenger from holding multiple active seats simultaneously while preserving released/expired history and allowing seat reassignment.
+
+## Development-Only Sample Data (`db/seed/R__seed_dev_sample_data.sql`)
+
+Loaded **only** when `SPRING_PROFILES_ACTIVE=dev` (`application-dev.yml`). Production uses `classpath:db/migration` only and never loads synthetic operators, routes, buses, or schedules. Uses MySQL 8.4 row-alias / derived-table syntax (zero deprecated `VALUES()`).
+
+See [PHASE_3_DESIGN.md](PHASE_3_DESIGN.md) for the ER diagram and later booking-API design.
