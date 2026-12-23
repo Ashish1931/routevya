@@ -170,12 +170,7 @@ class MySqlSchemaIntegrationTest {
                 depUtc, arrUtc, new BigDecimal("650.00"), ScheduleStatus.SCHEDULED, true
         ));
         entityManager.clear();
-        BusSchedule reloaded = scheduleRepository.findById(schedule.getId()).orElseThrow();
-        assertThat(reloaded.getDepartureAtUtc()).isEqualTo(depUtc);
-        assertThat(reloaded.getArrivalAtUtc()).isEqualTo(arrUtc);
-        assertThat(reloaded.getServiceDate()).isEqualTo(LocalDate.of(2027, 1, 10));
-
-        // Verify raw stored MySQL values (immune to L1 cache or session formatting)
+        // Verify raw stored MySQL values FIRST so we distinguish write vs read shifts
         String rawServiceDate = jdbcTemplate.queryForObject(
                 "SELECT CAST(service_date AS CHAR) FROM bus_schedules WHERE id = ?",
                 String.class, schedule.getId()
@@ -184,8 +179,17 @@ class MySqlSchemaIntegrationTest {
                 "SELECT DATE_FORMAT(departure_at_utc, '%Y-%m-%dT%H:%i:%s.%f') FROM bus_schedules WHERE id = ?",
                 String.class, schedule.getId()
         );
+        String sessionTz = jdbcTemplate.queryForObject("SELECT @@session.time_zone", String.class);
+        System.out.println("DEBUG_TZ jvm=" + TimeZone.getDefault().getID()
+                + " session=" + sessionTz
+                + " rawServiceDate=" + rawServiceDate
+                + " rawDepUtc=" + rawDepUtc);
+        BusSchedule reloaded = scheduleRepository.findById(schedule.getId()).orElseThrow();
         assertThat(rawServiceDate).isEqualTo("2027-01-10");
         assertThat(rawDepUtc).isEqualTo("2027-01-10T01:30:00.123000");
+        assertThat(reloaded.getDepartureAtUtc()).isEqualTo(depUtc);
+        assertThat(reloaded.getArrivalAtUtc()).isEqualTo(arrUtc);
+        assertThat(reloaded.getServiceDate()).isEqualTo(LocalDate.of(2027, 1, 10));
 
         // Verify UTC Instant reads remain accurate even if JVM timezone changes to Asia/Kolkata
         TimeZone originalTz = TimeZone.getDefault();
