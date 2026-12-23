@@ -25,30 +25,33 @@
 
 ## Step-by-Step Local Run
 
-### 1. Configure Local MySQL (`routevya_app`) & `.env`
+### 1. Configure Local MySQL (`routevya_app` + `routevya_migrator`) & `.env`
 
-Do **not** run the application as MySQL `root`. Run the interactive setup helper locally (masked password prompt, generates a random password for `routevya_app`, writes UTF-8-without-BOM `.env` without printing secrets):
+Do **not** run the application as MySQL `root`. Run the secure, idempotent setup script locally:
 
 ```powershell
 .\scripts\setup-local-mysql.ps1
 ```
 
-Or copy `.env.example` to `.env` manually and fill `DB_USERNAME=routevya_app` and `DB_PASSWORD=<your local app password>`. Never commit `.env`.
+How it protects credentials:
+- Prompts for your local `root` password via hidden `Read-Host -AsSecureString`.
+- Writes credentials to a temporary MySQL option file (`--defaults-extra-file`) restricted via Windows ACL to your current user only, then zero-overwrites and deletes it in a `finally` block (never uses `MYSQL_PWD` and never passes passwords as CLI arguments).
+- Creates `bus_booking_db` (`utf8mb4`), DML-only runtime user `routevya_app`@`127.0.0.1`, and Flyway DDL user `routevya_migrator`@`127.0.0.1`, storing their random passwords directly in Git-ignored `.env` (UTF-8 without BOM).
+- Safe to rerun: existing account passwords are preserved unless you pass `-RotatePasswords` and type `YES`.
 
-### 2. Ensure MySQL database exists (manual fallback)
+*(Alternative: if you prefer a persistent encrypted login path for manual admin CLI work, MySQL 8.4 also ships `mysql_config_editor.exe`.)*
 
-```sql
-CREATE DATABASE IF NOT EXISTS bus_booking_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-```
-
-### 3. Run the Backend API
+### 2. Start & Verify Backend Against MySQL 8.4
 
 ```powershell
-cd backend
+Set-Location .\backend
 .\mvnw.cmd spring-boot:run
 ```
 
-Check: `http://localhost:8080/api/v1/health` and Swagger UI at `http://localhost:8080/swagger-ui.html`.
+Verify:
+1. Flyway migrates `V1__init_baseline.sql` using `routevya_migrator` and creates `flyway_schema_history`.
+2. `http://localhost:8080/api/v1/health` returns HTTP `200` with `database.status: "UP"` and `database.product: "MySQL"`.
+3. No database credentials appear in responses or logs.
 
 ### 4. Run the Frontend App
 

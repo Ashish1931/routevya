@@ -2,6 +2,19 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.2.1] - 2026-12-23 — Phase 2 Security Hardening, CI & Phase 3 Design
+
+### Security & Database
+- Removed deprecated `$env:MYSQL_PWD` from `scripts/setup-local-mysql.ps1`; replaced with ACL-protected temporary MySQL `--defaults-extra-file` option files zero-overwritten and deleted in `finally`.
+- Made `scripts/setup-local-mysql.ps1` idempotent: never rotates existing passwords silently (requires explicit `-RotatePasswords` + `YES` confirmation).
+- Separated runtime DML account `routevya_app`@`127.0.0.1` (`SELECT, INSERT, UPDATE, DELETE`) from Flyway migration account `routevya_migrator`@`127.0.0.1` (`SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES`; no `DROP`/`TRIGGER`).
+- Configured separate `spring.flyway.user`/`password` in `application.yml` (`DB_MIGRATION_USERNAME`, `DB_MIGRATION_PASSWORD`) and aligned JDBC host to `127.0.0.1`.
+
+### CI & Documentation
+- Added GitHub Actions CI workflow (`.github/workflows/ci.yml`) running frontend `npm ci`, `typecheck`, `build` and backend `./mvnw test` (Java 17, H2 test profile).
+- Added [PHASE_3_DESIGN.md](PHASE_3_DESIGN.md) (ER diagram, REST APIs, seat-safety locking & unique constraint design, sample-data separation, testing strategy).
+- Updated setup, database, environment, README, and required-inputs docs.
+
 ## [0.2.0] - 2026-12-22 — Phase 2 Design System & Homepage
 
 ### Added
