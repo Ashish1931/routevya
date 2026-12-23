@@ -11,9 +11,9 @@
 - **Migrations:** Flyway SQL scripts located at `backend/src/main/resources/db/migration/`.
 - **Hibernate Mode:** `spring.jpa.hibernate.ddl-auto=validate` (no implicit schema mutation).
 
-## Phase 1 Baseline Migration
+## Phase 1 Baseline Migration (Verified on MySQL 8.4)
 
-`V1__init_baseline.sql` creates:
+`V1__init_baseline.sql` has been applied to local MySQL 8.4 (`bus_booking_db`) via `routevya_migrator` and creates:
 
 | Table | Columns | Purpose |
 | --- | --- | --- |

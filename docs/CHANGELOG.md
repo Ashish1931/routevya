@@ -2,6 +2,12 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.2.2] - 2026-12-23 — Phase 3 Design Refinement & Verified Status Sync
+
+### Changed (Documentation Only — No Application Code Changed)
+- Refined [PHASE_3_DESIGN.md](PHASE_3_DESIGN.md): separated short `display_code` from 256-bit CSPRNG `access_token` (SHA-256 `access_token_hash` stored at rest, header-based lookup, masked PII, no sequential IDs), added composite FKs/unique keys enforcing same-booking passenger ownership, one seat per passenger, and schedule-bus-seat alignment, standardized UTC `DATETIME(3)` storage and `UTC_TIMESTAMP(3)` expiry comparisons, and detailed concurrent double-booking prevention.
+- Synced `README.md`, `DATABASE_DESIGN.md`, `DEVELOPMENT_SETUP.md`, and `REQUIRED_USER_INPUTS.md` with verified local MySQL 8.4 (`routevya_app`, `routevya_migrator`, Flyway `V1`, `/api/v1/health` `UP`/`MySQL`) and passing GitHub Actions CI checks.
+
 ## [0.2.1] - 2026-12-23 — Phase 2 Security Hardening, CI & Phase 3 Design
 
 ### Security & Database

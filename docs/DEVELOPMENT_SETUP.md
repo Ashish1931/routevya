@@ -48,9 +48,9 @@ Set-Location .\backend
 .\mvnw.cmd spring-boot:run
 ```
 
-Verify:
+Verify (confirmed passing locally on 2026-12-23):
 1. Flyway migrates `V1__init_baseline.sql` using `routevya_migrator` and creates `flyway_schema_history`.
-2. `http://localhost:8080/api/v1/health` returns HTTP `200` with `database.status: "UP"` and `database.product: "MySQL"`.
+2. `http://localhost:8080/api/v1/health` returns HTTP `200` with `status: "UP"`, `database.status: "UP"`, and `database.product: "MySQL"`.
 3. No database credentials appear in responses or logs.
 
 ### 4. Run the Frontend App

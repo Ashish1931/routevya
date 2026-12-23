@@ -8,12 +8,12 @@ Repository: [https://github.com/Ashish1931/routevya](https://github.com/Ashish19
 
 ## Current Phase
 
-**Phase 2 — Design System, Homepage & Hardening** (PR #1 targeting `development`):
+**Phase 2 — Design System, Homepage & Hardening** (PR #1 targeting `development`, CI passing):
 - `/` — Responsive Routevya homepage with custom design system, sample route cards, validated search preview form, and Open Agentic Web roadmap.
-- `/status` — Live Spring Boot + MySQL health diagnostic preserved from Phase 1.
-- Security hardening: ACL-protected temp option-file MySQL setup (`scripts/setup-local-mysql.ps1`), separated `routevya_app` (DML) and `routevya_migrator` (Flyway DDL) accounts, and GitHub Actions CI (`.github/workflows/ci.yml`).
-- Phase 3 design ready for review: [docs/PHASE_3_DESIGN.md](docs/PHASE_3_DESIGN.md).
-- Pending user action: run `.\scripts\setup-local-mysql.ps1` locally to verify real MySQL 8.4 + Flyway + `/api/v1/health`.
+- `/status` — Live Spring Boot + MySQL 8.4 health diagnostic (verified locally: `status: UP`, `database.status: UP`, `product: MySQL`).
+- Database & security: ACL-protected temp option-file MySQL setup (`scripts/setup-local-mysql.ps1`), separated `routevya_app` (DML) and `routevya_migrator` (Flyway DDL) accounts verified against `bus_booking_db`, Flyway `V1` applied.
+- Automated CI: GitHub Actions frontend and backend jobs (`.github/workflows/ci.yml`) verified passing on PR #1.
+- Phase 3 design refined and awaiting approval: [docs/PHASE_3_DESIGN.md](docs/PHASE_3_DESIGN.md) (no Phase 3 code implemented yet).
 
 ## Repository Structure
 

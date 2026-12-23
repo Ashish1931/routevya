@@ -1,6 +1,18 @@
 # Phase 3 Technical Design — Schema, APIs, Seat Safety & Testing
 
-> **Status:** Design Only — **Not Implemented Yet.** Awaiting review and approval before Phase 3 development begins.
+> **Status:** Design Refined — **No Phase 3 Implementation Code Written Yet.** Awaiting final go-ahead before creating Phase 3 migrations, entities, or endpoints.
+
+## Confirmed Decisions
+
+| Decision | Status | Details |
+| --- | --- | --- |
+| Local MySQL 8.4 verification | **Completed locally** | `routevya_app` (DML) and `routevya_migrator` (DDL) authenticated; Flyway `V1` applied to `bus_booking_db`; Spring Boot connected; `/api/v1/health` returned `status: UP`, `database.status: UP`, `product: MySQL`. |
+| GitHub Actions CI | **Verified passing** | Both `Frontend (Typecheck & Build)` and `Backend (Java 17 & Tests)` passed on PR #1. |
+| Opaque booking reference | **Approved in principle** | Subject to high-entropy CSPRNG token implementation, hash-at-rest storage, and no sequential numeric ID exposure (see Section C). |
+| Draft hold duration | **15 minutes (configurable)** | `app.booking.draft-hold-duration` (default `PT15M`). |
+| Sample data isolation | **Development profile only** | `classpath:db/seed` loaded exclusively when `SPRING_PROFILES_ACTIVE=dev`. |
+
+---
 
 ## A. Relational Database Schema
 
@@ -19,9 +31,9 @@ erDiagram
     bus_schedules ||--o{ bookings : "schedule_id"
     bookings ||--|{ booking_passengers : "booking_id"
     bookings ||--|{ booking_seats : "booking_id"
-    booking_passengers ||--|| booking_seats : "passenger_id"
-    seats ||--o{ booking_seats : "seat_id"
-    bus_schedules ||--o{ booking_seats : "schedule_id"
+    booking_passengers ||--|| booking_seats : "(booking_id, passenger_id)"
+    seats ||--o{ booking_seats : "(bus_id, seat_id)"
+    bus_schedules ||--o{ booking_seats : "(schedule_id, bus_id)"
 
     cities {
         bigint id PK
@@ -61,8 +73,8 @@ erDiagram
         bigint route_id FK
         bigint bus_id FK
         date service_date
-        datetime departure_at
-        datetime arrival_at
+        datetime departure_at_utc
+        datetime arrival_at_utc
         decimal base_fare_inr
         varchar status
         boolean is_sample
@@ -78,13 +90,15 @@ erDiagram
     }
     bookings {
         bigint id PK
-        varchar reference_code UK
+        varchar display_code UK
+        char access_token_hash UK
         bigint schedule_id FK
         varchar status
         varchar contact_email
         varchar contact_phone
         decimal total_amount_inr
-        datetime expires_at
+        datetime created_at_utc
+        datetime expires_at_utc
         boolean is_sample
     }
     booking_passengers {
@@ -98,6 +112,7 @@ erDiagram
         bigint id PK
         bigint booking_id FK
         bigint schedule_id FK
+        bigint bus_id FK
         bigint seat_id FK
         bigint passenger_id FK
         decimal seat_fare_inr
@@ -106,39 +121,121 @@ erDiagram
     }
 ```
 
-### Entity Specifications
+### Entity Specifications & Integrity Constraints
 
-| Table | Purpose | PK / FKs | Key Fields & Constraints | Indexes |
+| Table | Purpose | PK / FKs | Key Fields, Unique Keys & Constraints | Indexes |
 | --- | --- | --- | --- | --- |
 | `cities` | Intercity origin/destination catalog | PK `id` | `code` (`UNIQUE`, e.g. `PNQ`), `name` (`NOT NULL`), `state`, `is_active` | `UNIQUE(code)`, `idx_cities_name` |
-| `bus_operators` | Bus operators (clearly labeled fictitious sample entries initially) | PK `id` | `code` (`UNIQUE`), `name` (`NOT NULL`), `support_note`, `is_sample` (`DEFAULT TRUE`) | `UNIQUE(code)` |
-| `buses` | Coach definitions belonging to operators | PK `id`, FK `operator_id` → `bus_operators.id` | `registration_code` (`UNIQUE`, synthetic e.g. `SAMPLE-BUS-01`), `model_name`, `bus_type` (`ENUM/CHECK`: `AC_SLEEPER`, `NON_AC_SLEEPER`, `AC_SEATER`, `NON_AC_SEATER`), `total_seats` (`> 0`), `amenities_json`, `is_sample` | `idx_buses_operator_type` |
-| `bus_routes` | Directed intercity corridors | PK `id`, FK `origin_city_id`, `destination_city_id` → `cities.id` | `approx_distance_km` (`> 0`), `approx_duration_minutes` (`> 0`), `CHECK (origin_city_id <> destination_city_id)`, `UNIQUE(origin_city_id, destination_city_id)`, `is_sample` | `UNIQUE(origin_city_id, destination_city_id)` |
-| `bus_schedules` | Scheduled departures for a route + bus on a date | PK `id`, FK `route_id`, `bus_id` | `service_date`, `departure_at`, `arrival_at` (`CHECK arrival_at > departure_at`), `base_fare_inr` (`DECIMAL(10,2) >= 0`), `status` (`SCHEDULED`, `CANCELLED`), `is_sample` | `idx_schedules_route_date(route_id, service_date, status)` |
-| `seats` | Physical seat layout of a bus | PK `id`, FK `bus_id` | `seat_code` (e.g. `L1`, `U4`), `deck` (`LOWER`, `UPPER`), `seat_type` (`SEATER`, `SLEEPER`), `row_num`, `col_num`, `UNIQUE(bus_id, seat_code)` | `UNIQUE(bus_id, seat_code)` |
-| `bookings` | Draft reservations (no payment or auto-confirmation in Phase 3) | PK `id`, FK `schedule_id` | `reference_code` (`UNIQUE`, e.g. `RV-DRAFT-...`), `status` (`DRAFT`, `EXPIRED`, `CANCELLED`, future `CONFIRMED`), `contact_email`, `contact_phone`, `total_amount_inr`, `expires_at`, `created_at`, `is_sample` | `UNIQUE(reference_code)`, `idx_bookings_status_expiry(status, expires_at)` |
-| `booking_passengers` | Travelers attached to a booking draft | PK `id`, FK `booking_id` | `full_name` (`NOT NULL`), `age` (`CHECK 1..120`), `gender` (`MALE`, `FEMALE`, `OTHER`, `PREFER_NOT_TO_SAY`) | `idx_passengers_booking` |
-| `booking_seats` | Per-seat allocation linking booking, schedule, seat, and passenger | PK `id`, FKs `booking_id`, `schedule_id`, `seat_id`, `passenger_id` | `seat_fare_inr` (`DECIMAL(10,2)`), `allocation_status` (`HELD`, `CONFIRMED`, `RELEASED`, `EXPIRED`), `active_flag` (nullable generated column: `1` when `allocation_status IN ('HELD','CONFIRMED')`, else `NULL`), **`UNIQUE(schedule_id, seat_id, active_flag)`** | `UNIQUE(schedule_id, seat_id, active_flag)`, `idx_bseats_booking` |
+| `bus_operators` | Bus operators (clearly synthetic sample records initially) | PK `id` | `code` (`UNIQUE`), `name` (`NOT NULL`), `support_note`, `is_sample` (`DEFAULT TRUE`) | `UNIQUE(code)` |
+| `buses` | Coach definitions belonging to operators | PK `id`, FK `operator_id` → `bus_operators.id` | `registration_code` (`UNIQUE`, synthetic), `model_name`, `bus_type` (`AC_SLEEPER`, `NON_AC_SLEEPER`, `AC_SEATER`, `NON_AC_SEATER`), `total_seats` (`> 0`), `amenities_json`, `is_sample` | `idx_buses_operator_type` |
+| `bus_routes` | Directed intercity corridors | PK `id`, FKs `origin_city_id`, `destination_city_id` → `cities.id` | `approx_distance_km` (`> 0`), `approx_duration_minutes` (`> 0`), `CHECK (origin_city_id <> destination_city_id)`, `UNIQUE(origin_city_id, destination_city_id)`, `is_sample` | `UNIQUE(origin_city_id, destination_city_id)` |
+| `bus_schedules` | Scheduled departures for a route + bus on an IST `service_date` | PK `id`, FKs `route_id`, `bus_id` | `service_date` (`DATE`, local `Asia/Kolkata`), `departure_at_utc`, `arrival_at_utc` (`DATETIME(3)`, `CHECK arrival_at_utc > departure_at_utc`), `base_fare_inr` (`DECIMAL(10,2) >= 0`), `status` (`SCHEDULED`, `CANCELLED`), `is_sample`, **`UNIQUE(id, bus_id)`** (target for composite FK from `booking_seats`) | `idx_schedules_route_date(route_id, service_date, status)`, `UNIQUE(id, bus_id)` |
+| `seats` | Physical seat layout of a bus | PK `id`, FK `bus_id` | `seat_code` (e.g. `L1`, `U4`), `deck` (`LOWER`, `UPPER`), `seat_type` (`SEATER`, `SLEEPER`), `row_num`, `col_num`, `UNIQUE(bus_id, seat_code)`, **`UNIQUE(id, bus_id)`** (target for composite FK from `booking_seats`) | `UNIQUE(bus_id, seat_code)`, `UNIQUE(id, bus_id)` |
+| `bookings` | Draft reservations (no payment or auto-confirmation in Phase 3) | PK `id`, FK `schedule_id` | **`display_code`** (`UNIQUE`, short human-friendly label, **NOT** an access credential), **`access_token_hash`** (`CHAR(64) NOT NULL UNIQUE`, SHA-256 hex digest of the 256-bit opaque access token), `status` (`DRAFT`, `EXPIRED`, `CANCELLED`, future `CONFIRMED`), `contact_email`, `contact_phone`, `total_amount_inr`, `created_at_utc` (`DATETIME(3)`), `expires_at_utc` (`DATETIME(3)`), `CHECK (expires_at_utc > created_at_utc)`, `is_sample` | `UNIQUE(display_code)`, `UNIQUE(access_token_hash)`, `idx_bookings_status_expiry(status, expires_at_utc)` |
+| `booking_passengers` | Travelers attached to a booking draft | PK `id`, FK `booking_id` | `full_name` (`NOT NULL`), `age` (`CHECK 1..120`), `gender` (`MALE`, `FEMALE`, `OTHER`, `PREFER_NOT_TO_SAY`), **`UNIQUE(booking_id, id)`** (target for composite FK from `booking_seats`) | `UNIQUE(booking_id, id)` |
+| `booking_seats` | Per-seat allocation linking booking, schedule, seat, and passenger | PK `id`, composite FKs below | `seat_fare_inr` (`DECIMAL(10,2)`), `allocation_status` (`HELD`, `CONFIRMED`, `RELEASED`, `EXPIRED`), `active_flag` (nullable generated column: `1` when `allocation_status IN ('HELD','CONFIRMED')`, else `NULL`) | See constraints below |
 
-> **Why nullable `active_flag`?** In MySQL 8.4, `UNIQUE` indexes enforce uniqueness across non-NULL values while permitting multiple `NULL` rows. This allows a seat to be held once (`active_flag = 1`), released/expired (`active_flag = NULL`), and re-booked later without deleting audit history.
+### Composite Integrity Constraints on `booking_seats`
+
+1. **Same-booking passenger ownership:**
+   ```sql
+   CONSTRAINT fk_bseats_booking_passenger
+     FOREIGN KEY (booking_id, passenger_id)
+     REFERENCES booking_passengers (booking_id, id)
+   ```
+   Guarantees at the **database level** that a passenger assigned to a seat belongs to the **exact same booking** as the `booking_seats` row—impossible to cross-link a passenger from Booking A onto Booking B.
+2. **One seat per passenger:**
+   ```sql
+   CONSTRAINT uk_bseats_passenger UNIQUE (passenger_id)
+   ```
+   Guarantees a single `booking_passengers` row cannot be assigned to multiple seats accidentally. (If a traveler books two seats for two people, two distinct passenger rows are required; if one person deliberately purchases an extra seat in a future phase, the schema can evolve deliberately.)
+3. **Seat belongs to the schedule's bus:**
+   ```sql
+   CONSTRAINT fk_bseats_schedule_bus
+     FOREIGN KEY (schedule_id, bus_id)
+     REFERENCES bus_schedules (id, bus_id),
+   CONSTRAINT fk_bseats_seat_bus
+     FOREIGN KEY (seat_id, bus_id)
+     REFERENCES seats (id, bus_id)
+   ```
+   Guarantees at the database level that a seat from Bus X can never be reserved on a schedule operated by Bus Y.
+4. **No duplicate active seat per schedule:**
+   ```sql
+   active_flag TINYINT AS (
+     CASE WHEN allocation_status IN ('HELD', 'CONFIRMED') THEN 1 ELSE NULL END
+   ) STORED,
+   CONSTRAINT uk_bseats_active_seat UNIQUE (schedule_id, seat_id, active_flag)
+   ```
+   MySQL 8.4 enforces `UNIQUE` on non-`NULL` values while permitting multiple `NULL` rows, so released/expired allocations keep full audit history while preventing any double-booking.
 
 *(Flyway migration account `routevya_migrator` uses `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES` — no `DROP` needed for these additive tables.)*
 
 ---
 
-## B. REST API Design
+## B. Time & Timezone Strategy
 
-All responses use typed Java record DTOs (never JPA entities). Errors use a consistent structure (`timestamp`, `status`, `error`, `message`, optional `details`).
+> **Important alignment note:** The existing Phase 1 [application.yml](file:///C:/Users/sunbeam/OneDrive/Desktop/AI_Supported_Bus_Booking_System/backend/src/main/resources/application.yml) currently sets `hibernate.jdbc.time_zone: Asia/Kolkata` and JDBC `serverTimezone=Asia/Kolkata`. During Phase 3 implementation, we will explicitly standardize storage and comparisons to **UTC** so expiry logic is immune to server locale or DST differences.
 
-| Method & Path | Purpose | Query / Body | Status Codes |
+1. **Storage (`DATETIME(3)` in UTC):**
+   - Use **`DATETIME(3)`** (not `TIMESTAMP`) for `departure_at_utc`, `arrival_at_utc`, `created_at_utc`, and `expires_at_utc`.
+   - Why `DATETIME(3)`? MySQL `TIMESTAMP` silently converts between session timezone and UTC on every read/write and hits the year-2038 limit. `DATETIME(3)` stores exact millisecond UTC wall-clock values without implicit server-timezone conversion.
+2. **Application-layer UTC enforcement:**
+   - Inject a `Clock` bean (`Clock.systemUTC()`) into services—never call `LocalDateTime.now()` or rely on host JVM timezone.
+   - Set `spring.jpa.properties.hibernate.jdbc.time_zone=UTC` and JDBC `connectionTimeZone=UTC` (with `forceConnectionTimeZoneToSession=true` for MySQL Connector/J 9.x) so every `Instant` persisted/read is strictly UTC.
+   - Use `Instant` (serialized as ISO-8601 UTC with trailing `Z`, e.g., `2026-12-24T09:15:00Z`) in Java entities and DTOs.
+3. **Expiry comparisons:**
+   - In Java: `expiresAt.isBefore(Instant.now(clock))` / `<=`.
+   - In SQL: **`expires_at_utc <= UTC_TIMESTAMP(3)`** (never `NOW()`).
+4. **Local travel dates & display:**
+   - `bus_schedules.service_date` (`DATE`) represents the traveler-facing local date in **`Asia/Kolkata`** (e.g., searching "Pune to Mumbai on `2026-12-24`" matches departures whose `Asia/Kolkata` local date is `2026-12-24`).
+   - API responses include UTC `Instant` timestamps alongside `displayTimezone: "Asia/Kolkata"` so clients format times accurately without guessing.
+
+---
+
+## C. Secure Booking References & Retrieval (No Sequential IDs)
+
+Short human-readable references like `RV-DRAFT-8F3K2P` carry only ~30 bits of entropy—easy to brute-force or enumerate. They must **never** be treated as access credentials.
+
+### Two-Identifier Pattern
+
+| Identifier | Format / Generation | Stored As | Purpose |
 | --- | --- | --- | --- |
-| `GET /api/v1/cities` | List active cities (optional `?q=` prefix search) | `?q=` | `200` |
-| `GET /api/v1/routes` | List active routes with origin/destination city DTOs | `?origin=&destination=` | `200` |
-| `GET /api/v1/buses/search` | Search available schedules | `?origin=PNQ&destination=BOM&date=2026-12-24&busType=&maxFare=&sort=fare_asc&page=0&size=20` | `200`, `400` |
-| `GET /api/v1/buses/{id}` | Bus & operator details + amenities + seat layout summary | Path `{id}` | `200`, `404` |
-| `GET /api/v1/schedules/{id}/seats` | Live seat map for a schedule with per-seat status (`AVAILABLE`, `HELD`, `CONFIRMED`) | Path `{id}` | `200`, `404` |
-| `POST /api/v1/bookings/drafts` | Create a time-limited booking **draft** (`expires_at = now + 15m`) | JSON body (below) | `201`, `400`, `404`, `409` (seat unavailable) |
-| `GET /api/v1/bookings/{id}` | Retrieve booking draft/summary (lookup by opaque `reference_code` or authorized ID) | Path `{id}` | `200`, `404` |
+| **`display_code`** | e.g., `RV-D-8F3K2P` (short, Crockford Base32) | Plaintext (`UNIQUE`) | Shown in UI/receipts for human support reference only. **Cannot** retrieve booking details. |
+| **`access_token`** | **32 bytes (256 bits)** from `java.security.SecureRandom`, encoded as URL-safe Base64 without padding (43 chars) | **SHA-256 hex digest only** in `access_token_hash CHAR(64) UNIQUE` | Opaque bearer capability required to retrieve a draft booking until user accounts/authentication exist. |
+
+### Collision, Enumeration & Exposure Controls
+
+1. **Collision prevention:** 256 bits of CSPRNG entropy yields a negligible collision probability (~2⁻¹²⁸ birthday bound); `UNIQUE(access_token_hash)` catches any theoretical collision at insert time with a bounded retry loop (up to 3 attempts) on `display_code` or token hash conflict.
+2. **Enumeration resistance:** Random 256-bit tokens cannot be sequentially walked or guessed. Numeric primary key `bookings.id` is **never** exposed in URLs, JSON payloads, or error messages.
+3. **Hash-at-rest:** Only `SHA-256(access_token)` is stored in MySQL (`access_token_hash`). Even a read-only SQL dump cannot replay active booking retrieval tokens.
+4. **Constant-time verification:** Compare hashes using `MessageDigest.isEqual(...)` (and query by exact indexed SHA-256 hash).
+5. **Returned once:** The plaintext `access_token` is returned **only** in the `201 Created` response of `POST /api/v1/bookings/drafts`. Subsequent reads never re-emit it.
+6. **Transport & log hygiene (avoiding URL leakage):**
+   - **Preferred endpoint:** `POST /api/v1/bookings/lookup` (or `GET /api/v1/bookings/current`) accepting the token in the **`X-Booking-Token`** HTTP header rather than the URL path, because URL paths are routinely recorded in reverse-proxy logs, browser history, and `Referer` headers.
+   - Do **not** log `X-Booking-Token`, request bodies containing PII, or query strings containing tokens.
+   - Return identical `404 Not Found` (generic `"Booking not found."`) for nonexistent tokens and malformed tokens.
+7. **PII minimization (before authentication exists):**
+   - No listing endpoint (`GET /api/v1/bookings` is intentionally **not** exposed).
+   - Return **masked contact fields** on retrieval (e.g., `a***@example.com`, `******0000`) and omit unnecessary personal details until proper user authentication/authorization is added.
+   - Add per-IP rate limiting on booking creation and lookup endpoints before public deployment (Phase 5/6).
+
+---
+
+## D. REST API Design
+
+All responses use typed Java record DTOs (never JPA entities). Errors return consistent JSON (`timestamp`, `status`, `error`, `message`, optional `details`).
+
+| Method & Path | Purpose | Query / Header / Body | Status Codes |
+| --- | --- | --- | --- |
+| `GET /api/v1/cities` | List active cities (optional prefix filter) | `?q=` | `200` |
+| `GET /api/v1/routes` | List active routes with city DTOs | `?origin=&destination=` | `200` |
+| `GET /api/v1/buses/search` | Search scheduled buses by IST `service_date` | `?origin=PNQ&destination=BOM&date=2026-12-24&busType=&maxFare=&sort=fare_asc&page=0&size=20` | `200`, `400` |
+| `GET /api/v1/buses/{id}` | Bus & operator details, amenities, seat summary | Path `{id}` | `200`, `404` |
+| `GET /api/v1/schedules/{id}/seats` | Schedule seat map (`AVAILABLE`, `HELD`, `CONFIRMED`) | Path `{id}` | `200`, `404` |
+| `POST /api/v1/bookings/drafts` | Create time-limited booking **draft** (`expires_at_utc = now + draftHoldDuration`) | JSON body | `201`, `400`, `404`, `409` |
+| `GET /api/v1/bookings/current` | Retrieve single draft via opaque token (no numeric ID, masked PII) | Header `X-Booking-Token: <43-char-token>` | `200`, `400`, `404` |
+
+*(If a REST path form `GET /api/v1/bookings/{opaqueToken}` is ever considered for compatibility, document proxy/history logging trade-offs explicitly and keep `X-Booking-Token` as the primary secure design.)*
 
 ### Example Request: `POST /api/v1/bookings/drafts` (Illustrative)
 
@@ -162,60 +259,102 @@ All responses use typed Java record DTOs (never JPA entities). Errors use a cons
 
 ```json
 {
-  "referenceCode": "RV-DRAFT-8F3K2P",
+  "displayCode": "RV-D-8F3K2P",
+  "accessToken": "<43-char-csprng-base64url-token-returned-once>",
   "status": "DRAFT",
   "dataMode": "SAMPLE",
   "scheduleId": 101,
+  "displayTimezone": "Asia/Kolkata",
   "totalAmountInr": 650.00,
+  "createdAt": "2026-12-24T09:00:00Z",
   "expiresAt": "2026-12-24T09:15:00Z",
   "seats": [
     { "seatId": 12, "seatCode": "L4", "passengerName": "Asha Kulkarni", "fareInr": 650.00 }
   ],
   "confirmationRequired": true,
-  "note": "Booking draft only. Not confirmed and no payment processed."
+  "note": "Booking draft only. Not confirmed and no payment processed. Store accessToken safely to retrieve this draft."
+}
+```
+
+### Example Response: `GET /api/v1/bookings/current` (Masked PII)
+
+```json
+{
+  "displayCode": "RV-D-8F3K2P",
+  "status": "DRAFT",
+  "dataMode": "SAMPLE",
+  "scheduleId": 101,
+  "displayTimezone": "Asia/Kolkata",
+  "contactEmailMasked": "t***@example.com",
+  "contactPhoneMasked": "******0000",
+  "totalAmountInr": 650.00,
+  "createdAt": "2026-12-24T09:00:00Z",
+  "expiresAt": "2026-12-24T09:15:00Z",
+  "seats": [
+    { "seatId": 12, "seatCode": "L4", "passengerName": "Asha Kulkarni", "fareInr": 650.00 }
+  ],
+  "confirmationRequired": true
 }
 ```
 
 **Validation rules:**
-- `origin` and `destination` must differ; `date` must be today or future (`Asia/Kolkata`).
-- `passengers`: 1 to 6 per draft; no duplicate `seatId` values in the same request; every `seatId` must belong to the schedule's bus.
-- Server recomputes `totalAmountInr` exclusively from database `base_fare_inr` (never trusts client-submitted prices).
+- `origin` and `destination` must differ; `date` must be today or future in `Asia/Kolkata`.
+- `passengers`: 1 to 6 per draft; no duplicate `seatId` values in the same request.
+- Every `seatId` must belong to `schedule.bus_id` (enforced in both service logic **and** composite FK).
+- Server recomputes `totalAmountInr` exclusively from database `base_fare_inr`.
 
 ---
 
-## C. Booking Draft & Seat Safety Strategy
+## E. Seat Concurrency & Draft Expiry Walkthrough
 
-1. **Lazy expiry release + scheduled cleanup:** Before checking seat availability on a schedule (and via a lightweight background task in later phases), transition any `DRAFT` booking with `expires_at < NOW()` to `EXPIRED` and update its `booking_seats` rows to `allocation_status = 'EXPIRED'` (setting `active_flag = NULL` automatically).
-2. **Row-level locking + unique constraint (belt & suspenders):**
-   - Inside `@Transactional`, acquire a **`PESSIMISTIC_WRITE`** lock on the target `bus_schedules` row (or ordered `seats` rows by ascending `seat_id` to prevent deadlocks).
-   - Re-validate `schedule.status == 'SCHEDULED'`, seats belong to `schedule.bus_id`, and no row exists in `booking_seats` with `active_flag = 1`.
-   - Insert `bookings` (`status = 'DRAFT'`, `expires_at = NOW() + 15 min`), `booking_passengers`, and `booking_seats` (`allocation_status = 'HELD'`).
-   - Catch `DataIntegrityViolationException` from `UNIQUE(schedule_id, seat_id, active_flag)` and map it to **HTTP `409 Conflict`** with a clear message listing the unavailable seat(s).
-3. **Human confirmation boundary:** Phase 3 ends strictly at `DRAFT`. Final confirmation and payment processing remain explicitly out of scope until user approval.
+### Dual Defense (Locking + Unique Constraint)
+
+1. **Release expired drafts lazily** before allocation on the target schedule (plus periodic cleanup in a later phase):
+   - Mark `bookings` with `status = 'DRAFT' AND expires_at_utc <= UTC_TIMESTAMP(3)` as `EXPIRED`.
+   - Update linked `booking_seats` rows to `allocation_status = 'EXPIRED'`, which automatically updates the stored generated column `active_flag` to `NULL`.
+2. **Inside `@Transactional` (`READ_COMMITTED`):**
+   - Lock the target `bus_schedules` row with **`SELECT ... FOR UPDATE` (`LockModeType.PESSIMISTIC_WRITE`)**.
+   - *(Consistent lock ordering: when locking multiple rows in future multi-schedule features, always lock in ascending primary-key order to prevent deadlocks.)*
+   - Re-check `schedule.status == 'SCHEDULED'`, verify all requested `seatIds` exist on `schedule.bus_id`, and check none have `booking_seats.active_flag = 1`.
+   - Insert `bookings` (`DRAFT`, `created_at_utc = now`, `expires_at_utc = now + app.booking.draft-hold-duration`), `booking_passengers`, and `booking_seats` (`HELD`).
+3. **Concurrent request timeline (Requests A & B both want Seat `12` on Schedule `101`):**
+   - `T1`: Transaction A acquires `PESSIMISTIC_WRITE` lock on `bus_schedules.id = 101`.
+   - `T2`: Transaction B hits `SELECT ... FOR UPDATE` on `bus_schedules.id = 101` and **waits** (bounded lock timeout).
+   - `T3`: Transaction A validates Seat `12` is free, inserts `booking_seats (schedule_id=101, seat_id=12, allocation_status='HELD', active_flag=1)`, commits, and releases the lock → returns **`201 Created`**.
+   - `T4`: Transaction B acquires the lock, reads the freshly committed state under `READ_COMMITTED`, sees Seat `12` already has `active_flag = 1`, rolls back → returns **`409 Conflict`**.
+   - **Safety net:** Even if a competing write bypassed the schedule lock (e.g., manual script or bug), **`UNIQUE(schedule_id, seat_id, active_flag)`** rejects the second insert at the MySQL storage engine level; Spring maps `DataIntegrityViolationException` to **`409 Conflict`**.
+4. **Human confirmation boundary:** Phase 3 stops strictly at `DRAFT`. Confirmation and payment remain deferred.
 
 ---
 
-## D. Sample Data Separation
+## F. Sample Data Separation
 
 - Schema migrations live in `backend/src/main/resources/db/migration/` (`V2__create_booking_schema.sql`).
-- **Demonstration seed data** lives separately in `backend/src/main/resources/db/seed/R__sample_data.sql` (or `V3__...`), enabled **only** when `SPRING_PROFILES_ACTIVE=dev` via `spring.flyway.locations` so production **never** loads fake routes or schedules.
-- All sample operator names are clearly synthetic (e.g., `Routevya Demo Express`, `Sample Western Coach`), `is_sample = TRUE`, and every API response includes `dataMode: "SAMPLE"`. No real operator trademarks, live fares, ratings, or passenger counts are fabricated.
+- Demonstration seed data lives separately in `backend/src/main/resources/db/seed/` and loads **only** when `SPRING_PROFILES_ACTIVE=dev` via `spring.flyway.locations` so production **never** loads synthetic routes or schedules.
+- All sample operators are clearly synthetic (e.g., `Routevya Demo Express`, `Sample Western Coach`), `is_sample = TRUE`, and every API response includes `dataMode: "SAMPLE"`. No real operator names, live fares, ratings, or passenger counts are fabricated.
 
 ---
 
-## E. Testing Strategy
+## G. Testing Strategy
 
-1. **Entity / Validation tests:** Bean Validation annotations, date rules, duplicate-seat payload rejection.
-2. **Repository tests:** Queries for route/date search, seat map availability, generated `active_flag` constraint behavior.
-3. **Service unit tests (Mockito):** Fare recalculation (ignoring client values), same-city rejection, expired-draft release, `409 Conflict` mapping.
-4. **Controller / API tests (`MockMvc`):** HTTP status codes (`200`, `201`, `400`, `404`, `409`), DTO shape, safe error responses.
-5. **Real MySQL 8.4 integration & concurrency tests:** Two concurrent threads attempting to draft the same `(schedule_id, seat_id)` — verify **exactly one succeeds (`201`)** and the other receives **`409 Conflict`**. (Can be added to a dedicated GitHub Actions job using a `mysql:8.4` service container in Phase 3.)
+1. **Token & crypto unit tests:** Entropy length (32 bytes / 43 chars), SHA-256 deterministic hashing, plaintext never persisted, `display_code` rejected as retrieval credential, masked PII formatting.
+2. **Entity & validation tests:** Bean Validation, date rules in `Asia/Kolkata`, duplicate `seatId` rejection, `1..6` passenger cap.
+3. **Repository & constraint tests (real MySQL 8.4):**
+   - Cross-booking passenger assignment rejected by `fk_bseats_booking_passenger`.
+   - Duplicate seat for same passenger rejected by `uk_bseats_passenger`.
+   - Wrong-bus seat rejected by `fk_bseats_seat_bus` / `fk_bseats_schedule_bus`.
+   - Duplicate active seat rejected by `uk_bseats_active_seat`; expired seat (`active_flag = NULL`) can be re-held.
+4. **Time & expiry tests:** Fixed `Clock` testing boundary cases (`now == expiresAt - 1ms` still valid; `now == expiresAt` expired) regardless of host JVM timezone.
+5. **Service unit tests (Mockito):** Server-side fare calculation ignoring client values, expired-draft release, `409 Conflict` mapping.
+6. **Controller / API tests (`MockMvc`):** `200`/`201`/`400`/`404`/`409`, `X-Booking-Token` lookup, no numeric `id` in response, masked contact fields, no sensitive header logging.
+7. **Concurrency integration test (real MySQL 8.4):** Two concurrent threads calling `createDraft` for the same `(schedule_id, seat_id)` — assert **exactly one `201 Created`** and **exactly one `409 Conflict`**. (Can run via a `mysql:8.4` GitHub Actions service container in Phase 3.)
 
 ---
 
-## F. Open Decisions Before Starting Phase 3
+## H. Remaining Risks & Pre-Phase-3 Notes
 
-1. Confirm `GET /api/v1/bookings/{id}` should look up by **opaque `referenceCode`** (harder to enumerate than sequential numeric IDs).
-2. Confirm draft hold duration (**15 minutes** recommended).
-3. Confirm seed-profile separation (`classpath:db/seed` active only in `dev`).
-4. Confirm local **MySQL 8.4** connectivity verification is completed using `scripts/setup-local-mysql.ps1` before writing Phase 3 migrations.
+1. **No user authentication yet:** Anyone holding a valid 256-bit `access_token` can view that single draft (with masked contact details) until it expires. Keep tokens out of URL paths/logs and add rate limiting before public launch.
+2. **Timezone transition in `application.yml`:** Phase 1 currently uses `Asia/Kolkata` for JDBC/Hibernate; Phase 3 must migrate `application.yml` (and JDBC `connectionTimeZone`) to **UTC** while formatting display times in `Asia/Kolkata`.
+3. **Token storage on the client:** Browser code in later phases should avoid storing plaintext tokens in URLs or long-lived shared storage (`sessionStorage` or in-memory state preferred for ephemeral drafts).
+4. **MySQL 8.4 `routevya_migrator` grants:** Current grants (`CREATE, ALTER, INDEX, REFERENCES` + DML) are sufficient for all additive Phase 3 schema migrations; if a later rollback/cleanup migration genuinely requires `DROP`, request explicit review and temporary grant rather than leaving `DROP` permanent.
+5. **Lock wait timeout:** Under heavy contention on a single popular schedule, callers waiting on `SELECT ... FOR UPDATE` should receive a clean `409` / `503` retryable response instead of hanging indefinitely (configure InnoDB lock-wait timeout & exception mapping in Phase 3).
