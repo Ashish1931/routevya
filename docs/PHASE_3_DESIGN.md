@@ -1,6 +1,6 @@
 # Phase 3 Technical Design — Schema, APIs, Seat Safety & Testing
 
-> **Status:** Partially Implemented — **Phase 3A** (database schema, entities, repositories, dev seed, MySQL 8.4 CI) is merged into `development` (`8942c53`). **Phase 3B** (bus search & discovery REST APIs) is implemented on `feature/phase-3b-bus-search-api`. **Phases 3C–3E** (seat maps, booking drafts, opaque token services, frontend integration) are **not implemented yet**.
+> **Status:** Partially Implemented — **Phase 3A** (database schema, entities, repositories, dev seed, MySQL 8.4 CI) is merged into `development` (`8942c53`). **Phase 3B** (bus search & discovery REST APIs) is merged into `development` (`9d090f0`). **Sample data refresh** (`DevSampleScheduleRefresher`) and **Phase 3C** (read-only seat map & availability API `GET /api/v1/schedules/{scheduleId}/seats`) are implemented on `feature/phase-3c-seat-availability-api`. **Phases 3D–3E** (booking drafts, atomic seat locking, opaque token services, frontend integration) are **not implemented yet**.
 
 ## Confirmed Decisions
 

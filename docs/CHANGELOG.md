@@ -2,6 +2,18 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.5.0-alpha] - 2026-12-24 — Phase 3C Seat Map & Availability API
+
+### Added
+- Read-only `GET /api/v1/schedules/{scheduleId}/seats` (`ScheduleController`, `SeatAvailabilityService`) returning ordered physical seat layout, point-in-time status (`AVAILABLE`, `HELD`, `BOOKED`), reconciled seat counts, `snapshotAtUtc`, `timezone: "Asia/Kolkata"`, and composite `isSample` provenance.
+- Typed response DTOs (`SeatAvailabilityStatus`, `SeatMapItemDto`, `SeatMapResponse`) and minimal `SeatAllocationView` JPQL projection (excludes passenger, contact, token, and display-code columns).
+- `BusScheduleRepository.findDetailedById` (`JOIN FETCH` route, bus, operator) and `BookingSeatRepository.findActiveAllocationViews` (filters by `allocationStatus IN (HELD, CONFIRMED)` and `bus.id` for identical MySQL 8.4 and H2 behavior).
+- `SeatAvailabilityApiIntegrationTest` (H2 + fixed UTC `Clock`) and order-independent MySQL 8.4 integration test `seatMapAvailabilityExecutesCorrectlyAndOrderIndependentlyOnMySql84` in `MySqlSchemaIntegrationTest`.
+
+### Changed
+- No database migrations added; `V1__init_baseline.sql` and `V2__create_booking_schema.sql` remain untouched.
+- Updated `README.md`, `docs/API_DOCUMENTATION.md`, `docs/PHASE_3_DESIGN.md`, and `docs/TESTING.md`.
+
 ## [0.4.1-alpha] - 2026-12-24 — Development Sample Data Refresh
 
 ### Added

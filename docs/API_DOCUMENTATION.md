@@ -131,10 +131,69 @@ Returns public bus details with structured amenities and operator name (`totalSe
 }
 ```
 
+### 6. `GET /api/v1/schedules/{scheduleId}/seats` *(Phase 3C)*
+
+Returns a read-only, point-in-time seat map and availability snapshot for a scheduled departure. Returns `404 Not Found` if the schedule does not exist, and `400 Bad Request` for non-numeric or non-positive (`<= 0`) schedule IDs.
+
+> **Snapshot limitation:** Availability reflects `snapshotAtUtc` only and does **not** lock or reserve seats. Concurrent booking requests must be validated atomically in Phase 3D when creating a booking draft.
+
+> **Privacy & provenance:** Never exposes passenger names, contact emails/phones, booking IDs, display codes, or access tokens. `isSample` is `true` if any contributing entity (`schedule`, `bus`, `operator`, or `route`) is synthetic.
+
+**Seat status calculation rules (evaluated at injected UTC `Clock`):**
+- Physical seats are queried strictly for the schedule's bus, ordered by `deck`, `rowNum`, `colNum`.
+- Allocations with `RELEASED` or `EXPIRED` status are ignored (`AVAILABLE`).
+- Bookings with `CANCELLED` or `EXPIRED` status do not block seats even if a stale allocation row exists (`AVAILABLE`).
+- `CONFIRMED` bookings with active allocations resolve to `BOOKED` and do not expire.
+- `DRAFT` bookings with `CONFIRMED` allocation resolve defensively to `BOOKED`.
+- `DRAFT` bookings with `HELD` allocation resolve to `HELD` only while `expiresAtUtc > snapshotAtUtc`; holds with `expiresAtUtc <= snapshotAtUtc` are treated as expired (`AVAILABLE`).
+- Aggregate counts always satisfy `totalSeats == availableSeats + heldSeats + bookedSeats`.
+
+**Example:** `GET /api/v1/schedules/12/seats` → `200 OK`
+```json
+{
+  "scheduleId": 12,
+  "scheduleStatus": "SCHEDULED",
+  "serviceDate": "2027-01-10",
+  "departureAtUtc": "2027-01-10T01:30:00Z",
+  "arrivalAtUtc": "2027-01-10T05:00:00Z",
+  "timezone": "Asia/Kolkata",
+  "busId": 1,
+  "busModel": "Demo AC Sleeper Coach",
+  "busType": "AC_SLEEPER",
+  "operatorName": "Routevya Demo Express",
+  "baseFareInr": 699.00,
+  "isSample": true,
+  "snapshotAtUtc": "2027-01-05T19:00:00Z",
+  "totalSeats": 8,
+  "availableSeats": 6,
+  "heldSeats": 1,
+  "bookedSeats": 1,
+  "seats": [
+    {
+      "seatId": 1,
+      "seatCode": "L1",
+      "deck": "LOWER",
+      "seatType": "SLEEPER",
+      "rowNum": 1,
+      "colNum": 1,
+      "status": "HELD"
+    },
+    {
+      "seatId": 2,
+      "seatCode": "L2",
+      "deck": "LOWER",
+      "seatType": "SLEEPER",
+      "rowNum": 1,
+      "colNum": 2,
+      "status": "BOOKED"
+    }
+  ]
+}
+```
+
 ---
 
 ## Planned Endpoints (Later Milestones)
 
-- `GET /api/v1/schedules/{id}/seats` *(Phase 3C)*
 - `POST /api/v1/bookings/drafts` *(Phase 3D)*
 - `GET /api/v1/bookings/current` with `X-Booking-Token` header *(Phase 3D)*

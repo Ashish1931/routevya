@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.busbooking.BusBookingApplication;
+import com.busbooking.dto.SeatAvailabilityStatus;
+import com.busbooking.dto.SeatMapItemDto;
+import com.busbooking.dto.SeatMapResponse;
 import com.busbooking.entity.Booking;
 import com.busbooking.entity.BookingPassenger;
 import com.busbooking.entity.BookingSeat;
@@ -30,6 +33,7 @@ import com.busbooking.repository.BusScheduleRepository;
 import com.busbooking.repository.CityRepository;
 import com.busbooking.repository.SeatRepository;
 import com.busbooking.service.DevSampleScheduleRefresher;
+import com.busbooking.service.SeatAvailabilityService;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.sql.Connection;
@@ -551,6 +555,126 @@ class MySqlSchemaIntegrationTest {
         } finally {
             if (!createdIds.isEmpty()) {
                 scheduleRepository.deleteAllById(createdIds);
+                scheduleRepository.flush();
+            }
+        }
+    }
+
+    @Test
+    void seatMapAvailabilityExecutesCorrectlyAndOrderIndependentlyOnMySql84() {
+        Instant fixedNow = Instant.parse("2027-01-20T10:00:00Z");
+        Clock fixedClock = Clock.fixed(fixedNow, ZoneOffset.UTC);
+
+        BusRoute route = routeRepository.findByOriginCity_CodeAndDestinationCity_Code("PNQ", "BOM").orElseThrow();
+        Bus bus = busRepository.findByRegistrationCode("SAMPLE-BUS-001").orElseThrow();
+        Seat l1 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L1").orElseThrow();
+        Seat l2 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L2").orElseThrow();
+        Seat l3 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L3").orElseThrow();
+        Seat l4 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L4").orElseThrow();
+        Seat u1 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "U1").orElseThrow();
+
+        BusSchedule schedule = null;
+        List<Long> bookingIds = new ArrayList<>();
+        List<Long> passengerIds = new ArrayList<>();
+        List<Long> bookingSeatIds = new ArrayList<>();
+
+        try {
+            schedule = scheduleRepository.saveAndFlush(new BusSchedule(
+                    route, bus, LocalDate.of(2027, 2, 15),
+                    Instant.parse("2027-02-15T01:30:00Z"),
+                    Instant.parse("2027-02-15T05:00:00Z"),
+                    new BigDecimal("699.00"), ScheduleStatus.SCHEDULED, true
+            ));
+
+            Booking bHeld = bookingRepository.saveAndFlush(new Booking(
+                    "RV-SM-1", "1".repeat(64), schedule, BookingStatus.DRAFT,
+                    "sm1@example.com", "+910000000101", new BigDecimal("699.00"),
+                    fixedNow.minus(2, ChronoUnit.MINUTES), fixedNow.plus(13, ChronoUnit.MINUTES), true
+            ));
+            bookingIds.add(bHeld.getId());
+
+            Booking bConf = bookingRepository.saveAndFlush(new Booking(
+                    "RV-SM-2", "2".repeat(64), schedule, BookingStatus.CONFIRMED,
+                    "sm2@example.com", "+910000000102", new BigDecimal("699.00"),
+                    fixedNow.minus(2, ChronoUnit.HOURS), fixedNow.minus(1, ChronoUnit.HOURS), true
+            ));
+            bookingIds.add(bConf.getId());
+
+            Booking bExp = bookingRepository.saveAndFlush(new Booking(
+                    "RV-SM-3", "3".repeat(64), schedule, BookingStatus.DRAFT,
+                    "sm3@example.com", "+910000000103", new BigDecimal("699.00"),
+                    fixedNow.minus(15, ChronoUnit.MINUTES), fixedNow, true
+            ));
+            bookingIds.add(bExp.getId());
+
+            Booking bCanc = bookingRepository.saveAndFlush(new Booking(
+                    "RV-SM-4", "4".repeat(64), schedule, BookingStatus.CANCELLED,
+                    "sm4@example.com", "+910000000104", new BigDecimal("699.00"),
+                    fixedNow.minus(5, ChronoUnit.MINUTES), fixedNow.plus(10, ChronoUnit.MINUTES), true
+            ));
+            bookingIds.add(bCanc.getId());
+
+            BookingPassenger p1 = passengerRepository.saveAndFlush(new BookingPassenger(bHeld, "P1", 25, PassengerGender.MALE));
+            BookingPassenger p2 = passengerRepository.saveAndFlush(new BookingPassenger(bConf, "P2", 26, PassengerGender.FEMALE));
+            BookingPassenger p3 = passengerRepository.saveAndFlush(new BookingPassenger(bExp, "P3", 27, PassengerGender.OTHER));
+            BookingPassenger p4 = passengerRepository.saveAndFlush(new BookingPassenger(bHeld, "P4", 28, PassengerGender.MALE));
+            BookingPassenger p5 = passengerRepository.saveAndFlush(new BookingPassenger(bCanc, "P5", 29, PassengerGender.FEMALE));
+            passengerIds.addAll(List.of(p1.getId(), p2.getId(), p3.getId(), p4.getId(), p5.getId()));
+
+            bookingSeatIds.add(bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(bHeld, schedule, bus, l1, p1, new BigDecimal("699.00"), SeatAllocationStatus.HELD)
+            ).getId());
+            bookingSeatIds.add(bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(bConf, schedule, bus, l2, p2, new BigDecimal("699.00"), SeatAllocationStatus.CONFIRMED)
+            ).getId());
+            bookingSeatIds.add(bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(bExp, schedule, bus, l3, p3, new BigDecimal("699.00"), SeatAllocationStatus.HELD)
+            ).getId());
+            bookingSeatIds.add(bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(bHeld, schedule, bus, l4, p4, new BigDecimal("699.00"), SeatAllocationStatus.RELEASED)
+            ).getId());
+            bookingSeatIds.add(bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(bCanc, schedule, bus, u1, p5, new BigDecimal("699.00"), SeatAllocationStatus.HELD)
+            ).getId());
+
+            SeatAvailabilityService service =
+                    new SeatAvailabilityService(scheduleRepository, seatRepository, bookingSeatRepository, fixedClock);
+            SeatMapResponse response = service.getSeatMap(schedule.getId());
+
+            assertThat(response.timezone()).isEqualTo("Asia/Kolkata");
+            assertThat(response.totalSeats()).isEqualTo(8);
+            assertThat(response.availableSeats()).isEqualTo(6);
+            assertThat(response.heldSeats()).isEqualTo(1);
+            assertThat(response.bookedSeats()).isEqualTo(1);
+            assertThat(response.seats()).hasSize(8);
+            assertThat(response.seats()).extracting(SeatMapItemDto::seatCode)
+                    .containsExactly("L1", "L2", "L3", "L4", "U1", "U2", "U3", "U4");
+            assertThat(response.seats()).extracting(SeatMapItemDto::status)
+                    .containsExactly(
+                            SeatAvailabilityStatus.HELD,
+                            SeatAvailabilityStatus.BOOKED,
+                            SeatAvailabilityStatus.AVAILABLE,
+                            SeatAvailabilityStatus.AVAILABLE,
+                            SeatAvailabilityStatus.AVAILABLE,
+                            SeatAvailabilityStatus.AVAILABLE,
+                            SeatAvailabilityStatus.AVAILABLE,
+                            SeatAvailabilityStatus.AVAILABLE
+                    );
+        } finally {
+            if (!bookingSeatIds.isEmpty()) {
+                bookingSeatRepository.deleteAllById(bookingSeatIds);
+                bookingSeatRepository.flush();
+            }
+            if (!passengerIds.isEmpty()) {
+                passengerRepository.deleteAllById(passengerIds);
+                passengerRepository.flush();
+            }
+            if (!bookingIds.isEmpty()) {
+                bookingRepository.deleteAllById(bookingIds);
+                bookingRepository.flush();
+            }
+            if (schedule != null) {
+                scheduleRepository.deleteById(schedule.getId());
                 scheduleRepository.flush();
             }
         }

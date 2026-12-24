@@ -7,6 +7,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -17,6 +18,15 @@ public interface BusScheduleRepository extends JpaRepository<BusSchedule, Long> 
     List<BusSchedule> findByRoute_IdAndServiceDateAndStatus(Long routeId, LocalDate serviceDate, ScheduleStatus status);
 
     boolean existsByBus_IdAndDepartureAtUtc(Long busId, Instant departureAtUtc);
+
+    @Query("""
+            SELECT s FROM BusSchedule s
+            JOIN FETCH s.route r
+            JOIN FETCH s.bus b
+            JOIN FETCH b.operator op
+            WHERE s.id = :id
+            """)
+    Optional<BusSchedule> findDetailedById(@Param("id") Long id);
 
     @Query(
             value = """
