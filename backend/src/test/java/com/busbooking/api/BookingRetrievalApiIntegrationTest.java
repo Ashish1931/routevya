@@ -219,35 +219,44 @@ class BookingRetrievalApiIntegrationTest {
     }
 
     @Test
-    void rejectsMissingMalformedAndUnknownTokensSafely() throws Exception {
+    void rejectsMissingBlankMalformedAndUnknownTokensSafelyWithNoStore() throws Exception {
         mockMvc.perform(get("/api/v1/bookings/current"))
                 .andExpect(status().isBadRequest())
+                .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.status", is(400)))
                 .andExpect(jsonPath("$.code", is("MISSING_BOOKING_TOKEN")));
 
         mockMvc.perform(get("/api/v1/bookings/current")
                         .header(BookingController.BOOKING_TOKEN_HEADER, "   "))
                 .andExpect(status().isBadRequest())
+                .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.code", is("MISSING_BOOKING_TOKEN")));
 
         String malformed = "bad-token-123";
         MvcResult badFmt = mockMvc.perform(get("/api/v1/bookings/current")
                         .header(BookingController.BOOKING_TOKEN_HEADER, malformed))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code", is("INVALID_BOOKING_TOKEN")))
+                .andExpect(status().isNotFound())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.status", is(404)))
+                .andExpect(jsonPath("$.code", is("BOOKING_NOT_FOUND")))
+                .andExpect(jsonPath("$.message", is("Booking not found.")))
                 .andReturn();
         assertThat(badFmt.getResponse().getContentAsString()).doesNotContain(malformed);
 
         String unknownToken = tokenService.generateAccessToken();
-        mockMvc.perform(get("/api/v1/bookings/current")
+        MvcResult unknownRes = mockMvc.perform(get("/api/v1/bookings/current")
                         .header(BookingController.BOOKING_TOKEN_HEADER, unknownToken))
                 .andExpect(status().isNotFound())
+                .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.status", is(404)))
-                .andExpect(jsonPath("$.code", is("BOOKING_NOT_FOUND")));
+                .andExpect(jsonPath("$.code", is("BOOKING_NOT_FOUND")))
+                .andExpect(jsonPath("$.message", is("Booking not found.")))
+                .andReturn();
+        assertThat(unknownRes.getResponse().getContentAsString()).doesNotContain(unknownToken);
     }
 
     @Test
-    void handlesExpiredCancelledAndConfirmedStatusesReadOnlyWithoutLeakingPii() throws Exception {
+    void handlesExpiredCancelledAndConfirmedStatusesReadOnlyWithNoStoreAndNoPii() throws Exception {
         String expBoundaryToken = tokenService.generateAccessToken();
         Booking expBoundary = seedBooking(expBoundaryToken, "RV-RET-EXP1", BookingStatus.DRAFT,
                 FIXED_NOW_UTC.minus(15, ChronoUnit.MINUTES), FIXED_NOW_UTC, l1, SeatAllocationStatus.HELD);
@@ -268,6 +277,7 @@ class BookingRetrievalApiIntegrationTest {
         MvcResult expBoundaryRes = mockMvc.perform(get("/api/v1/bookings/current")
                         .header(BookingController.BOOKING_TOKEN_HEADER, expBoundaryToken))
                 .andExpect(status().isGone())
+                .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.status", is(410)))
                 .andExpect(jsonPath("$.code", is("BOOKING_DRAFT_EXPIRED")))
                 .andReturn();
@@ -283,12 +293,14 @@ class BookingRetrievalApiIntegrationTest {
         mockMvc.perform(get("/api/v1/bookings/current")
                         .header(BookingController.BOOKING_TOKEN_HEADER, alreadyExpToken))
                 .andExpect(status().isGone())
+                .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.code", is("BOOKING_DRAFT_EXPIRED")));
 
         // CANCELLED -> 409 BOOKING_CANCELLED
         mockMvc.perform(get("/api/v1/bookings/current")
                         .header(BookingController.BOOKING_TOKEN_HEADER, cancelledToken))
                 .andExpect(status().isConflict())
+                .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.status", is(409)))
                 .andExpect(jsonPath("$.code", is("BOOKING_CANCELLED")));
 
@@ -296,6 +308,7 @@ class BookingRetrievalApiIntegrationTest {
         mockMvc.perform(get("/api/v1/bookings/current")
                         .header(BookingController.BOOKING_TOKEN_HEADER, confirmedToken))
                 .andExpect(status().isConflict())
+                .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.status", is(409)))
                 .andExpect(jsonPath("$.code", is("BOOKING_NOT_DRAFT")));
     }
