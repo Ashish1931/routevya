@@ -2,6 +2,19 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.8.1-alpha] - 2026-12-24 — Phase 3G Payment & Confirmation Architecture (Docs Only)
+
+### Added (Documentation Only — No Code or Migrations Changed)
+- Added [PHASE_3G_PAYMENT_CONFIRMATION_ADR.md](PHASE_3G_PAYMENT_CONFIRMATION_ADR.md) defining the architecture baseline, payment model comparison, unresolved owner decisions, separate `BookingStatus` and payment state machines, provider-neutral adapter design, webhook verification, idempotency, payment-vs-expiry race resolution, proposed API contracts (not implemented), cancellation/refund boundaries, Open Agentic Web alignment, proposed `V3` schema, testing strategy, and threat model.
+
+### Changed (Documentation Consistency & PR #8 Review Corrections)
+- Corrected confirmation lock ordering in `PHASE_3G_PAYMENT_CONFIRMATION_ADR.md` to a two-stage lookup (separate closed read-only `schedule_id` transaction before `REQUIRES_NEW` lock-first `BookingConfirmationService`).
+- Defined Phase 3H expiry-sweep extension (`INITIATED`/`PENDING` → `CANCELLED` atomically with `DRAFT` → `EXPIRED` and `HELD` → `EXPIRED`; never overwriting `CAPTURED`/`REFUND_PENDING`/`REFUNDED`).
+- Replaced inaccurate `HOLD_EXPIRED_BEFORE_CAPTURE` with `CAPTURED_AFTER_HOLD_EXPIRY` / `CAPTURED_BOOKING_INELIGIBLE` for captured-payment refund obligations.
+- Standardized stable merchant reference on `payment_ref` (removing undefined `merchant_order_ref`), switched to provider-scoped unique constraints (`UNIQUE(provider, provider_order_id)`, `UNIQUE(provider, provider_payment_id)`), added `amount_paise = ROUND(amount_inr * 100)` CHECK invariant, and added `request_fingerprint` conflict handling (`409 IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST`).
+- Updated `PHASE_3_DESIGN.md` opening status to reflect merged Phases 3E (`d03e879`, PR #6) and 3F (`56229d6`, PR #7) and Phase 3G proposed PR #8 status.
+- Synced stale descriptions across `PHASE_3_DESIGN.md` (`BOOKED` seat-map status), `DATABASE_DESIGN.md` (`access_token_hash` implemented in 3D/3E), and `API_DOCUMENTATION.md` (expiry sweep moved out of deferred list), and cross-linked the Phase 3G ADR in `SECURITY.md` and `TESTING.md`.
+
 ## [0.8.0-alpha] - 2026-12-24 — Phase 3F Security & Operational Hardening
 
 ### Fixed (PR #7 Review)

@@ -51,3 +51,7 @@ npm run build
 ```
 
 Component and end-to-end tests will be expanded as UI pages and booking APIs are implemented in Phases 2–4.
+
+## Future Payment & Confirmation Testing Strategy (Proposed — Not Implemented)
+
+No payment or confirmation code exists yet, so **no payment tests have been implemented or executed**. See Section 17 of [PHASE_3G_PAYMENT_CONFIRMATION_ADR.md](PHASE_3G_PAYMENT_CONFIRMATION_ADR.md) for the proposed Phase 3H test plan (HMAC verification, idempotency, payment-vs-expiry race, and `V1 → V2 → V3` MySQL 8.4 integration tests).

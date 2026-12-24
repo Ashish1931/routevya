@@ -26,8 +26,9 @@
   - **Limitation:** Limits are per JVM process (not distributed across multiple replicas). Multi-instance deployments should supplement or replace with gateway/Redis-backed limiting.
 - **Deadlock-safe expiry sweep (`app.booking.expiry-sweep.*`):** Uses `FOR UPDATE SKIP LOCKED` on `bus_schedules` in ascending ID order so background expiry never blocks live draft writes, never touches `CONFIRMED`/`CANCELLED` bookings, and logs aggregate counts only.
 
-## Production Considerations (Phase 6)
+## Production Considerations (Phase 6 & Proposed Phase 3G/3H)
 
+- Payment & webhook security architecture (HMAC verification, replay protection, zero PAN/CVV storage, exact integer paise checks, secret isolation, and late-capture safety) is designed in [PHASE_3G_PAYMENT_CONFIRMATION_ADR.md](PHASE_3G_PAYMENT_CONFIRMATION_ADR.md) (**proposed — not implemented**).
 - Replace `useSSL=false` with verified TLS in production JDBC URLs.
 - Use separated least-privilege database users (`routevya_app` DML-only, `routevya_migrator` DDL).
 - Serve frontend and backend over HTTPS and configure `RATE_LIMIT_TRUSTED_PROXIES` strictly to the actual reverse proxy CIDR(s).

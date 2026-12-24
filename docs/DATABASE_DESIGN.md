@@ -31,7 +31,7 @@ Key integrity guarantees enforced at MySQL 8.4 level:
 - `service_date` (`DATE`) represents the traveler-facing `Asia/Kolkata` calendar date.
 - `bus_schedules`: `UNIQUE(id, bus_id)` and `UNIQUE(bus_id, departure_at_utc)`.
 - `seats`: `UNIQUE(bus_id, seat_code)` and `UNIQUE(id, bus_id)`.
-- `bookings`: `display_code` (`UNIQUE`, human label only), `access_token_hash` (`CHAR(64) UNIQUE`, SHA-256 hash placeholder for Phase 3C/3D), and `UNIQUE(id, schedule_id)`.
+- `bookings`: `display_code` (`UNIQUE`, human label only), `access_token_hash` (`CHAR(64) UNIQUE`, SHA-256 hex digest of the 256-bit CSPRNG booking token — implemented in Phase 3D/3E), and `UNIQUE(id, schedule_id)`.
 - `booking_passengers`: `UNIQUE(booking_id, id)`.
 - `booking_seats`:
   - Composite FK `(booking_id, schedule_id) REFERENCES bookings (id, schedule_id)` prevents assigning a seat from Schedule B to a booking created for Schedule A (even on the same bus).
@@ -44,4 +44,4 @@ Key integrity guarantees enforced at MySQL 8.4 level:
 - **Static catalog seed (`db/seed/R__seed_dev_sample_data.sql`):** Loaded **only** when `SPRING_PROFILES_ACTIVE=dev` (`application-dev.yml`). Production uses `classpath:db/migration` only and never loads synthetic operators, routes, buses, or schedules. Uses MySQL 8.4 row-alias / derived-table syntax (zero deprecated `VALUES()`). Because Flyway only re-runs repeatable migrations when their checksum changes (not on each new calendar day), the fixed `2026-12-28` schedules inside the SQL file serve as baseline verification records and are left untouched.
 - **Rolling future schedule refresh (`DevSampleScheduleRefresher`):** Double-gated by `@Profile("dev")` and `app.sample-seed.refresh-enabled=true` (defaults to `false` in `application.yml`, enabled only in `application-dev.yml`). Runs **once at application startup** (no background scheduler; restart a long-running dev instance to roll forward its window), using the injected UTC `Clock` and `Asia/Kolkata` travel timezone to ensure future `is_sample = TRUE` schedules exist for the next `app.sample-seed.days-ahead` (default `3`) IST calendar days across all four seeded corridors (`PNQ→BOM`, `BOM→PNQ`, `PNQ→GOI`, `PNQ→BLR`). Idempotent (`existsByBus_IdAndDepartureAtUtc`), non-destructive (never deletes or modifies existing rows), and skips any inactive route, inactive origin/destination city, or non-sample catalog record.
 
-See [PHASE_3_DESIGN.md](PHASE_3_DESIGN.md) for the ER diagram and later booking-API design.
+See [PHASE_3_DESIGN.md](PHASE_3_DESIGN.md) for the ER diagram and booking-API design, and [PHASE_3G_PAYMENT_CONFIRMATION_ADR.md](PHASE_3G_PAYMENT_CONFIRMATION_ADR.md) for the **proposed (not yet implemented)** `V3` payment schema recommendations (`payments`, `payment_events`).

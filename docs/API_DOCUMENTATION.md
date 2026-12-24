@@ -330,11 +330,15 @@ Retrieves a single **active** `DRAFT` booking in a strictly read-only transactio
 
 ---
 
-## Planned / Deferred Functionality
+## Planned / Deferred Functionality (Proposed — Not Implemented)
 
-- Final booking confirmation
-- Payment processing
-- Cancellation workflows
-- Seat-hold renewal & scheduled expiry sweep
+See [PHASE_3G_PAYMENT_CONFIRMATION_ADR.md](PHASE_3G_PAYMENT_CONFIRMATION_ADR.md) for proposed future payment and confirmation API contracts (none are implemented yet):
+- Payment initiation & status (`POST/GET /api/v1/bookings/current/payments`)
+- Provider webhook ingestion (`POST /api/v1/payments/webhooks/{provider}`)
+- Final booking confirmation (server-side after verified payment capture)
+- Cancellation & refund workflows
+- Seat-hold renewal
 - Frontend booking integration
 - Agentic Web integration
+
+*(Note: Background expiry sweep for abandoned `DRAFT` bookings was implemented in Phase 3F via `BookingExpirySweepScheduler`.)*
