@@ -12,6 +12,7 @@ import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -37,36 +38,74 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<Map<String, Object>> handleNotFound(ResourceNotFoundException ex) {
-        return buildError(HttpStatus.NOT_FOUND, "Not Found", ex.getMessage(), null);
+        return buildCodedError(HttpStatus.NOT_FOUND, "Not Found", ex.getCode(), ex.getMessage());
+    }
+
+    @ExceptionHandler(GoneException.class)
+    public ResponseEntity<Map<String, Object>> handleGone(GoneException ex) {
+        return buildCodedError(HttpStatus.GONE, "Gone", ex.getCode(), ex.getMessage());
     }
 
     @ExceptionHandler(ConflictException.class)
     public ResponseEntity<Map<String, Object>> handleConflict(ConflictException ex) {
-        return buildConflict(ex.getCode(), ex.getMessage());
+        return buildCodedError(HttpStatus.CONFLICT, "Conflict", ex.getCode(), ex.getMessage());
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<Map<String, Object>> handleDataIntegrity(DataIntegrityViolationException ex) {
         log.warn("Data integrity conflict during request processing");
-        return buildConflict("BOOKING_CONFLICT", "The requested seats or booking could not be reserved due to a conflict.");
+        return buildCodedError(
+                HttpStatus.CONFLICT,
+                "Conflict",
+                "BOOKING_CONFLICT",
+                "The requested seats or booking could not be reserved due to a conflict."
+        );
     }
 
     @ExceptionHandler(PessimisticLockingFailureException.class)
     public ResponseEntity<Map<String, Object>> handleLockFailure(PessimisticLockingFailureException ex) {
         log.warn("Lock conflict during concurrent booking request");
-        return buildConflict("BOOKING_CONFLICT", "Another request is updating this schedule. Please retry.");
+        return buildCodedError(
+                HttpStatus.CONFLICT,
+                "Conflict",
+                "BOOKING_CONFLICT",
+                "Another request is updating this schedule. Please retry."
+        );
     }
 
-    private ResponseEntity<Map<String, Object>> buildConflict(String code, String message) {
+    @ExceptionHandler(MissingRequestHeaderException.class)
+    public ResponseEntity<Map<String, Object>> handleMissingHeader(MissingRequestHeaderException ex) {
+        if ("X-Booking-Token".equalsIgnoreCase(ex.getHeaderName())) {
+            return buildCodedError(
+                    HttpStatus.BAD_REQUEST,
+                    "Bad Request",
+                    "MISSING_BOOKING_TOKEN",
+                    "X-Booking-Token header is required."
+            );
+        }
+        return buildError(
+                HttpStatus.BAD_REQUEST,
+                "Bad Request",
+                "Missing required header: " + ex.getHeaderName(),
+                null
+        );
+    }
+
+    private ResponseEntity<Map<String, Object>> buildCodedError(
+            HttpStatus status,
+            String error,
+            String code,
+            String message
+    ) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("timestamp", Instant.now().toString());
-        body.put("status", HttpStatus.CONFLICT.value());
-        body.put("error", "Conflict");
+        body.put("status", status.value());
+        body.put("error", error);
         if (code != null && !code.isBlank()) {
             body.put("code", code);
         }
         body.put("message", message);
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
+        return ResponseEntity.status(status).body(body);
     }
 
     @ExceptionHandler(MissingServletRequestParameterException.class)

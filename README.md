@@ -8,12 +8,13 @@ Repository: [https://github.com/Ashish1931/routevya](https://github.com/Ashish19
 
 ## Current Phase
 
-**Phase 3D — Booking Draft Creation & 15-Minute Seat Holds** (branch `feature/phase-3d-booking-draft-seat-holds`, targeting `development` after Phase 3C merged at `163e673`):
-- **Booking draft API:** `POST /api/v1/bookings/drafts` creates a `DRAFT` booking with 15-minute `HELD` seat holds (`app.booking.draft-hold-duration`, default `PT15M`), server-side fare computation, stale-allocation reconciliation, schedule-row `PESSIMISTIC_WRITE` locking, and a 256-bit CSPRNG token returned once via `X-Booking-Token` (only SHA-256 hash stored).
-- **Phase 3C seat map & sample refresh** (merged in `development`): `GET /api/v1/schedules/{scheduleId}/seats` (read-only snapshot with `409 SEAT_LAYOUT_NOT_CONFIGURED` check) and startup-only `DevSampleScheduleRefresher` (`@Profile("dev")`).
+**Phase 3E — Booking Draft Retrieval** (branch `feature/phase-3e-booking-draft-retrieval`, targeting `development` after Phase 3D merged at `85e1683`):
+- **Draft retrieval API:** Read-only `GET /api/v1/bookings/current` using `X-Booking-Token` header, returning sanitized draft details with masked contact email/phone, zero internal DB IDs, `Cache-Control: no-store`, and `410 Gone` (`BOOKING_DRAFT_EXPIRED`) on expired drafts without mutating state.
+- **Phase 3D booking drafts & seat holds** (merged in `development`): `POST /api/v1/bookings/drafts` (15-minute `HELD` holds, stale-allocation reconciliation, lock-first `PESSIMISTIC_WRITE`, 3-attempt collision retry via `REQUIRES_NEW`, `X-Booking-Token` header-only CSPRNG delivery).
+- **Phase 3C seat map & sample refresh** (merged in `development`): `GET /api/v1/schedules/{scheduleId}/seats` (`409 SEAT_LAYOUT_NOT_CONFIGURED`) and startup-only `DevSampleScheduleRefresher` (`@Profile("dev")`).
 - **Phase 3B discovery & search APIs** (merged in `development`): `GET /api/v1/cities`, `GET /api/v1/routes`, `GET /api/v1/buses/search`, `GET /api/v1/buses/{id}` (plus `GET /api/v1/health`).
 - **Phase 3A database foundation** (merged in `development`): 9 MySQL 8.4 tables, composite FKs, generated active flags, UTC `Clock`, real MySQL 8.4 CI.
-- Token-based draft lookup (`GET /api/v1/bookings/current`), payment processing, final confirmation, cancellation workflows, Agentic Web integration, and frontend wiring are deferred to later milestones.
+- Final confirmation, payment processing, cancellation workflows, seat-hold renewal, scheduled expiry jobs, frontend booking integration, and Agentic Web integration are deferred to later milestones.
 
 ## Repository Structure
 

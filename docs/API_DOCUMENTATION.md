@@ -265,9 +265,64 @@ Creates a `DRAFT` booking and holds 1–6 selected seats for **15 minutes** (con
 - `409 Conflict` (`SEAT_ALREADY_UNAVAILABLE`) — requested seat is actively held or booked.
 - `409 Conflict` (`BOOKING_CONFLICT`) — concurrent lock or unique-constraint conflict (safe generic message, never raw SQL).
 
+### 8. `GET /api/v1/bookings/current` *(Phase 3E)*
+
+Retrieves a single **active** `DRAFT` booking in a strictly read-only transaction using the opaque bearer token issued by `POST /api/v1/bookings/drafts`.
+
+- **Required request header:** `X-Booking-Token: <43-char-base64url-token>`
+  - Never accepted via URL path, query parameter, or request body.
+- **Security & caching:**
+  - Validates exact 43-character URL-safe Base64 format (`^[A-Za-z0-9_-]{43}$`), hashes with SHA-256, looks up via unique indexed `bookings.access_token_hash`, and verifies with `MessageDigest.isEqual`.
+  - Applies `Cache-Control: no-store` via `BookingNoStoreInterceptor` on **every** HTTP outcome (`200`, `400`, `404`, `409`, `410`, and `500`). Never echoes the token, token hash, unmasked email/phone, or internal database IDs (`booking.id`, `passenger.id`, `seat.id`, `schedule.id`).
+  - Never logs tokens, hashes, or raw contact PII.
+- **Read-only expiry behavior:** Does **not** mutate booking or seat-allocation rows on GET (Phase 3D lazy reconciliation handles state transitions on subsequent draft creation).
+
+**Response:** `200 OK` (`Cache-Control: no-store`)
+```json
+{
+  "displayCode": "RV-D-8F3K2P",
+  "status": "DRAFT",
+  "dataMode": "SAMPLE",
+  "isSample": true,
+  "serviceDate": "2027-01-10",
+  "displayTimezone": "Asia/Kolkata",
+  "departureAtUtc": "2027-01-10T01:30:00Z",
+  "arrivalAtUtc": "2027-01-10T05:00:00Z",
+  "createdAtUtc": "2027-01-05T19:00:00Z",
+  "expiresAtUtc": "2027-01-05T19:15:00Z",
+  "holdDurationSeconds": 900,
+  "totalAmountInr": 699.00,
+  "contactEmailMasked": "a***@example.com",
+  "contactPhoneMasked": "******3210",
+  "seats": [
+    {
+      "seatCode": "L1",
+      "deck": "LOWER",
+      "seatType": "SLEEPER",
+      "allocationStatus": "HELD",
+      "passengerName": "Asha Kulkarni",
+      "fareInr": 699.00
+    }
+  ],
+  "confirmationRequired": true,
+  "note": "Booking draft only. Not confirmed and no payment processed."
+}
+```
+
+**Error responses (zero passenger data or tokens leaked):**
+- `400 Bad Request` (`MISSING_BOOKING_TOKEN`) — header missing or blank.
+- `404 Not Found` (`BOOKING_NOT_FOUND`, `"Booking not found."`) — malformed token format **or** unknown well-formed token (identical generic response; input never echoed).
+- `410 Gone` (`BOOKING_DRAFT_EXPIRED`) — `DRAFT` with `expiresAtUtc <= nowUtc` or already `EXPIRED`.
+- `409 Conflict` (`BOOKING_CANCELLED`) — booking has status `CANCELLED`.
+- `409 Conflict` (`BOOKING_NOT_DRAFT`) — booking has non-draft status (e.g. `CONFIRMED`).
+
 ---
 
-## Planned Endpoints (Later Milestones)
+## Planned / Deferred Functionality
 
-- `GET /api/v1/bookings/current` with `X-Booking-Token` header *(next milestone — draft retrieval)*
-- Payment processing, final booking confirmation, and cancellation workflows *(deferred)*
+- Final booking confirmation
+- Payment processing
+- Cancellation workflows
+- Seat-hold renewal & scheduled expiry sweep
+- Frontend booking integration
+- Agentic Web integration

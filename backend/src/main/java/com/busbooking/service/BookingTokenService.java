@@ -6,6 +6,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 
 /**
@@ -18,6 +19,7 @@ public class BookingTokenService {
 
     private static final int TOKEN_BYTE_LENGTH = 32; // 256 bits
     private static final int DISPLAY_CODE_RANDOM_LENGTH = 6;
+    private static final Pattern ACCESS_TOKEN_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{43}$");
     // Crockford Base32 alphabet (excludes I, L, O, U for readability).
     private static final char[] DISPLAY_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ".toCharArray();
     private static final Base64.Encoder BASE64_URL_NO_PAD = Base64.getUrlEncoder().withoutPadding();
@@ -50,5 +52,19 @@ public class BookingTokenService {
             sb.append(DISPLAY_ALPHABET[secureRandom.nextInt(DISPLAY_ALPHABET.length)]);
         }
         return sb.toString();
+    }
+
+    public boolean isValidAccessTokenFormat(String token) {
+        return token != null && ACCESS_TOKEN_PATTERN.matcher(token).matches();
+    }
+
+    public boolean hashesEqual(String expectedHashHex, String actualHashHex) {
+        if (expectedHashHex == null || actualHashHex == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                expectedHashHex.getBytes(StandardCharsets.UTF_8),
+                actualHashHex.getBytes(StandardCharsets.UTF_8)
+        );
     }
 }

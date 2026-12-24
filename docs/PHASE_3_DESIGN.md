@@ -1,6 +1,6 @@
 # Phase 3 Technical Design — Schema, APIs, Seat Safety & Testing
 
-> **Status:** Partially Implemented — **Phase 3A** (database schema, entities, repositories, dev seed, MySQL 8.4 CI) is merged into `development` (`8942c53`). **Phase 3B** (bus search & discovery REST APIs) is merged into `development` (`9d090f0`). **Phase 3C** (sample data refresh & read-only seat map API) is merged into `development` (`163e673`). **Phase 3D** (`POST /api/v1/bookings/drafts`, 15-minute `HELD` seat holds, stale-allocation reconciliation for `HELD` & `CONFIRMED` on `EXPIRED`/`CANCELLED` bookings, lock-first `PESSIMISTIC_WRITE` schedule locking, bounded 3-attempt identifier collision retry via `REQUIRES_NEW`, and `X-Booking-Token` header-only CSPRNG delivery) is implemented on `feature/phase-3d-booking-draft-seat-holds`. **Deferred (not implemented yet):** draft retrieval (`GET /api/v1/bookings/current`), final confirmation, payments, cancellation workflows, frontend booking integration, and Agentic Web integration.
+> **Status:** Partially Implemented — **Phase 3A** (`8942c53`), **Phase 3B** (`9d090f0`), **Phase 3C** (`163e673`), and **Phase 3D** (`85e1683`) are merged into `development`. **Phase 3E** (`GET /api/v1/bookings/current`, read-only retrieval via `X-Booking-Token`, constant-time SHA-256 verification, masked PII, zero internal DB IDs, `Cache-Control: no-store`, `410 BOOKING_DRAFT_EXPIRED`) is implemented on `feature/phase-3e-booking-draft-retrieval`. **Deferred (not implemented yet):** final confirmation, payments, cancellation workflows, seat-hold renewal, scheduled expiry jobs, frontend booking integration, and Agentic Web integration.
 
 ## Confirmed Decisions
 
@@ -246,7 +246,7 @@ All responses use typed Java record DTOs (never JPA entities). Errors return con
 | `GET /api/v1/buses/{id}` | Bus & operator details, amenities, seat summary | Path `{id}` | `200`, `404` |
 | `GET /api/v1/schedules/{id}/seats` | Schedule seat map (`AVAILABLE`, `HELD`, `CONFIRMED`) | Path `{id}` | `200`, `404` |
 | `POST /api/v1/bookings/drafts` | Create time-limited booking **draft** (`expires_at_utc = now + draftHoldDuration`) | JSON body | `201`, `400`, `404`, `409` |
-| `GET /api/v1/bookings/current` | Retrieve single draft via opaque token (no numeric ID, masked PII) | Header `X-Booking-Token: <43-char-token>` | `200`, `400`, `404` |
+| `GET /api/v1/bookings/current` | Retrieve single draft via opaque token (no numeric ID, masked PII, `Cache-Control: no-store`) | Header `X-Booking-Token: <43-char-token>` | `200`, `400`, `404`, `409`, `410` |
 
 *(If a REST path form `GET /api/v1/bookings/{opaqueToken}` is ever considered for compatibility, document proxy/history logging trade-offs explicitly and keep `X-Booking-Token` as the primary secure design.)*
 
@@ -304,24 +304,36 @@ Response headers:
 }
 ```
 
-### Example Response: `GET /api/v1/bookings/current` (Masked PII)
+### Example Response: `GET /api/v1/bookings/current` (Implemented in Phase 3E — Masked PII, No Internal IDs)
 
 ```json
 {
   "displayCode": "RV-D-8F3K2P",
   "status": "DRAFT",
   "dataMode": "SAMPLE",
-  "scheduleId": 101,
+  "isSample": true,
+  "serviceDate": "2027-01-10",
   "displayTimezone": "Asia/Kolkata",
-  "contactEmailMasked": "t***@example.com",
-  "contactPhoneMasked": "******0000",
-  "totalAmountInr": 650.00,
-  "createdAt": "2026-12-24T09:00:00Z",
-  "expiresAt": "2026-12-24T09:15:00Z",
+  "departureAtUtc": "2027-01-10T01:30:00Z",
+  "arrivalAtUtc": "2027-01-10T05:00:00Z",
+  "createdAtUtc": "2027-01-05T19:00:00Z",
+  "expiresAtUtc": "2027-01-05T19:15:00Z",
+  "holdDurationSeconds": 900,
+  "totalAmountInr": 699.00,
+  "contactEmailMasked": "a***@example.com",
+  "contactPhoneMasked": "******3210",
   "seats": [
-    { "seatId": 12, "seatCode": "L4", "passengerName": "Asha Kulkarni", "fareInr": 650.00 }
+    {
+      "seatCode": "L1",
+      "deck": "LOWER",
+      "seatType": "SLEEPER",
+      "allocationStatus": "HELD",
+      "passengerName": "Asha Kulkarni",
+      "fareInr": 699.00
+    }
   ],
-  "confirmationRequired": true
+  "confirmationRequired": true,
+  "note": "Booking draft only. Not confirmed and no payment processed."
 }
 ```
 
@@ -390,7 +402,7 @@ Therefore, **Phase 3D booking-draft creation MUST:**
    - Duplicate active seat rejected by `uk_bseats_active_seat`; expired seat (`active_flag = NULL`) can be re-held.
 4. **Time & expiry tests:** Fixed `Clock` testing boundary cases (`now == expiresAt - 1ms` still valid; `now == expiresAt` expired) regardless of host JVM timezone.
 5. **Service unit tests (Mockito):** Server-side fare calculation ignoring client values, expired-draft release, `409 Conflict` mapping.
-6. **Controller / API tests (`MockMvc`):** `200`/`201`/`400`/`404`/`409`, `X-Booking-Token` header-only delivery (`Cache-Control: no-store`), no numeric `id` in response, no sensitive header logging. *(Masked PII retrieval via `GET /api/v1/bookings/current` is deferred.)*
+6. **Controller / API tests (`MockMvc`):** `200`/`201`/`400`/`404`/`409`/`410`, `X-Booking-Token` header-only delivery and `Cache-Control: no-store` on all retrieval outcomes (including `500`), masked contact fields, no numeric `id` in response, and no sensitive header logging.
 7. **Concurrency integration test (real MySQL 8.4 — implemented in `MySqlSchemaIntegrationTest`):** Two concurrent threads calling `createDraft` for the same `(schedule_id, seat_id)` — assert **exactly one success** and **exactly one conflict**, with exactly one `active_flag = 1` row.
 
 ---

@@ -2,6 +2,25 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.7.0-alpha] - 2026-12-24 — Phase 3E Booking Draft Retrieval
+
+### Fixed (PR #6 Review)
+- Aligned malformed token handling on `GET /api/v1/bookings/current` with the Phase 3 security decision: malformed and unknown tokens now both return identical generic `404 Not Found` (`BOOKING_NOT_FOUND`, `"Booking not found."`, input not echoed). Missing/blank headers continue returning `400 MISSING_BOOKING_TOKEN`.
+- Added `BookingNoStoreInterceptor` registered on `/api/v1/bookings/current` so **every** HTTP outcome (`200`, `400`, `404`, `409`, `410`, and `500`) carries `Cache-Control: no-store`.
+- Updated `docs/PHASE_3_DESIGN.md` status codes table (`200`, `400`, `404`, `409`, `410`), removed outdated deferred masked-PII note, and added `BookingNoStoreErrorHeaderTest` plus header assertions on every error status in `BookingRetrievalApiIntegrationTest`.
+
+### Added
+- Read-only `GET /api/v1/bookings/current` (`BookingController`, `BookingRetrievalService`) accepting the opaque 256-bit CSPRNG token solely via the `X-Booking-Token` request header (`Cache-Control: no-store`, never echoed in response or logs).
+- Token validation & constant-time hash verification (`BookingTokenService.isValidAccessTokenFormat`, `hashesEqual` via `MessageDigest.isEqual`).
+- Eager read queries (`BookingRepository.findDetailedByAccessTokenHash` with `@EntityGraph`, `BookingSeatRepository.findDetailedByBookingId` with `JOIN FETCH`) — 2 constant queries, zero N+1, zero `LazyInitializationException`.
+- Sanitized DTOs (`BookingDraftDetailsResponse`, `BookingDraftDetailsSeatDto`) and `PiiMasker` (masked email/phone, zero internal DB IDs, zero token/hash exposure).
+- `GoneException` (`410 Gone`, `BOOKING_DRAFT_EXPIRED`), optional `code` on `ResourceNotFoundException`, and `MissingRequestHeaderException` handling (`400 MISSING_BOOKING_TOKEN`) in `GlobalExceptionHandler`.
+- `PiiMaskerTest`, expanded `BookingTokenServiceTest`, `BookingRetrievalApiIntegrationTest` (H2 + fixed UTC `Clock`), and real MySQL 8.4 retrieval test in `MySqlSchemaIntegrationTest`.
+
+### Changed
+- Zero database migrations (`V1`, `V2`, and `R__seed_dev_sample_data.sql` unchanged) and zero Phase 3D write-path changes.
+- Updated `README.md`, `docs/API_DOCUMENTATION.md`, `docs/PHASE_3_DESIGN.md`, and `docs/TESTING.md`.
+
 ## [0.6.0-alpha] - 2026-12-24 — Phase 3D Booking Draft Creation & 15-Minute Seat Holds
 
 ### Fixed (PR #5 Review)
