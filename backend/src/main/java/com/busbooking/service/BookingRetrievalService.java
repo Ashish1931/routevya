@@ -61,7 +61,7 @@ public class BookingRetrievalService {
         }
         String trimmedToken = plaintextToken.trim();
         if (!tokenService.isValidAccessTokenFormat(trimmedToken)) {
-            throw new BadRequestException("INVALID_BOOKING_TOKEN", "X-Booking-Token header format is invalid.");
+            throw new ResourceNotFoundException("BOOKING_NOT_FOUND", "Booking not found.");
         }
 
         String tokenHash = tokenService.sha256Hex(trimmedToken);
