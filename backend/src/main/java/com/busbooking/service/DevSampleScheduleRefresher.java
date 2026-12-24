@@ -27,13 +27,15 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Development-only initializer that ensures synthetic sample schedules exist for upcoming
+ * Development-only startup initializer that ensures synthetic sample schedules exist for upcoming
  * {@code Asia/Kolkata} service dates so bus-search demonstrations never go stale.
  *
- * <p>Double-gated by {@code @Profile("dev")} and {@code app.sample-seed.refresh-enabled=true}.
- * Idempotent (checked against {@code (bus_id, departure_at_utc)}) and non-destructive:
- * never deletes or modifies existing records, and skips any route/bus/operator not marked
- * {@code is_sample = true}.</p>
+ * <p>Runs once at application startup (no background scheduler); a long-running dev instance
+ * must be restarted to roll forward its future schedule window. Double-gated by
+ * {@code @Profile("dev")} and {@code app.sample-seed.refresh-enabled=true}. Idempotent
+ * (checked against {@code (bus_id, departure_at_utc)}) and non-destructive: never deletes or
+ * modifies existing records, and skips any inactive route, inactive origin/destination city,
+ * or route/bus/operator not marked {@code is_sample = true}.</p>
  */
 @Component
 @Profile("dev")
@@ -119,9 +121,14 @@ public class DevSampleScheduleRefresher implements ApplicationRunner {
             BusRoute route = routeOpt.get();
             Bus bus = busOpt.get();
 
-            // Never attach synthetic schedules to inactive routes or non-sample catalog records.
-            if (!route.isActive() || !route.isSample() || !bus.isSample() || !bus.getOperator().isSample()) {
-                log.warn("Skipping sample schedule template {}->{} ({}): catalog record is inactive or non-sample",
+            // Never attach synthetic schedules to inactive routes/cities or non-sample catalog records.
+            if (!route.isActive()
+                    || !route.getOriginCity().isActive()
+                    || !route.getDestinationCity().isActive()
+                    || !route.isSample()
+                    || !bus.isSample()
+                    || !bus.getOperator().isSample()) {
+                log.warn("Skipping sample schedule template {}->{} ({}): route, city, or catalog record is inactive or non-sample",
                         template.originCode(), template.destinationCode(), template.busRegistrationCode());
                 continue;
             }

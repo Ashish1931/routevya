@@ -10,6 +10,7 @@ import com.busbooking.entity.Seat;
 import com.busbooking.entity.enums.BookingStatus;
 import com.busbooking.entity.enums.SeatAllocationStatus;
 import com.busbooking.exception.BadRequestException;
+import com.busbooking.exception.ConflictException;
 import com.busbooking.exception.ResourceNotFoundException;
 import com.busbooking.repository.BookingSeatRepository;
 import com.busbooking.repository.BusScheduleRepository;
@@ -70,6 +71,13 @@ public class SeatAvailabilityService {
         Instant nowUtc = clock.instant();
 
         List<Seat> physicalSeats = seatRepository.findByBus_IdOrderByDeckAscRowNumAscColNumAsc(bus.getId());
+        if (bus.getTotalSeats() != physicalSeats.size()) {
+            throw new ConflictException(
+                    "SEAT_LAYOUT_NOT_CONFIGURED",
+                    "Seat layout is not fully configured for this schedule."
+            );
+        }
+
         List<SeatAllocationView> activeAllocations =
                 bookingSeatRepository.findActiveAllocationViews(schedule.getId(), bus.getId());
 

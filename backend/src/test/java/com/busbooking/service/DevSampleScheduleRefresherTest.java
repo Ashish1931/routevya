@@ -181,6 +181,51 @@ class DevSampleScheduleRefresherTest {
     }
 
     @Test
+    void skipsInactiveOriginAndDestinationCitiesWhilePopulatingOtherActiveCorridors() {
+        // Test inactive destination city (BLR) -> PNQ->BLR skipped; other 4 templates created
+        routeRepository.delete(pnqBlr);
+        cityRepository.delete(blr);
+        routeRepository.flush();
+        cityRepository.flush();
+        City inactiveBlr = cityRepository.saveAndFlush(new City("BLR", "Bengaluru", "Karnataka", false));
+        BusRoute pnqInactiveBlr = routeRepository.saveAndFlush(new BusRoute(pnq, inactiveBlr, 840, 900, true, true));
+
+        DevSampleScheduleRefresher refresher =
+                new DevSampleScheduleRefresher(routeRepository, busRepository, scheduleRepository, clock, 1);
+
+        int firstCreated = refresher.refreshUpcomingSchedules();
+        assertThat(firstCreated).isEqualTo(4);
+        assertThat(scheduleRepository.findAll())
+                .noneMatch(s -> s.getRoute().getId().equals(pnqInactiveBlr.getId()));
+
+        // Test inactive origin city (BOM) -> BOM->PNQ skipped AND PNQ->BOM skipped (BOM inactive)
+        scheduleRepository.deleteAll();
+        routeRepository.delete(pnqBom);
+        routeRepository.delete(bomPnq);
+        cityRepository.delete(bom);
+        routeRepository.delete(pnqInactiveBlr);
+        cityRepository.delete(inactiveBlr);
+        scheduleRepository.flush();
+        routeRepository.flush();
+        cityRepository.flush();
+
+        City inactiveBom = cityRepository.saveAndFlush(new City("BOM", "Mumbai", "Maharashtra", false));
+        BusRoute pnqToInactiveBom = routeRepository.saveAndFlush(new BusRoute(pnq, inactiveBom, 150, 210, true, true));
+        BusRoute inactiveBomToPnq = routeRepository.saveAndFlush(new BusRoute(inactiveBom, pnq, 150, 210, true, true));
+
+        // Restore BLR as active so we verify active PNQ->GOI and PNQ->BLR still get schedules
+        City activeBlr = cityRepository.saveAndFlush(new City("BLR", "Bengaluru", "Karnataka", true));
+        BusRoute activePnqBlr = routeRepository.saveAndFlush(new BusRoute(pnq, activeBlr, 840, 900, true, true));
+
+        int secondCreated = refresher.refreshUpcomingSchedules();
+        assertThat(secondCreated).isEqualTo(2); // PNQ->GOI and PNQ->BLR only
+        assertThat(scheduleRepository.findAll())
+                .extracting(s -> s.getRoute().getId())
+                .containsExactlyInAnyOrder(pnqGoi.getId(), activePnqBlr.getId())
+                .doesNotContain(pnqToInactiveBom.getId(), inactiveBomToPnq.getId());
+    }
+
+    @Test
     void refresherIsNotRegisteredOutsideDevProfileAndValidatesDaysAhead() {
         assertThat(applicationContext.getBeansOfType(DevSampleScheduleRefresher.class)).isEmpty();
         assertThatThrownBy(() -> new DevSampleScheduleRefresher(routeRepository, busRepository, scheduleRepository, clock, 0))

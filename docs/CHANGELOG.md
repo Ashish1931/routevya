@@ -10,6 +10,11 @@ All notable changes to Routevya will be documented in this file.
 - `BusScheduleRepository.findDetailedById` (`JOIN FETCH` route, bus, operator) and `BookingSeatRepository.findActiveAllocationViews` (filters by `allocationStatus IN (HELD, CONFIRMED)` and `bus.id` for identical MySQL 8.4 and H2 behavior).
 - `SeatAvailabilityApiIntegrationTest` (H2 + fixed UTC `Clock`) and order-independent MySQL 8.4 integration test `seatMapAvailabilityExecutesCorrectlyAndOrderIndependentlyOnMySql84` in `MySqlSchemaIntegrationTest`.
 
+### Fixed (PR #4 Review)
+- `DevSampleScheduleRefresher` now verifies both `originCity.isActive()` and `destinationCity.isActive()` (eagerly loaded via `@EntityGraph` on `BusRouteRepository.findByOriginCity_CodeAndDestinationCity_Code`) before creating sample schedules, and documents startup-only execution.
+- `SeatAvailabilityService` now enforces `bus.getTotalSeats() == physicalSeats.size()`, returning HTTP `409 Conflict` (`code: "SEAT_LAYOUT_NOT_CONFIGURED"`) via new `ConflictException` instead of silently returning an incomplete/empty seat map.
+- Documented Phase 3D stale-allocation reconciliation requirement in `docs/PHASE_3_DESIGN.md` and expanded the `GET /api/v1/schedules/12/seats` response example in `docs/API_DOCUMENTATION.md` to show all 8 seats.
+
 ### Changed
 - No database migrations added; `V1__init_baseline.sql` and `V2__create_booking_schema.sql` remain untouched.
 - Updated `README.md`, `docs/API_DOCUMENTATION.md`, `docs/PHASE_3_DESIGN.md`, and `docs/TESTING.md`.

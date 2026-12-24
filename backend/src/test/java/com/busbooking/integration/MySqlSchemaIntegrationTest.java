@@ -561,6 +561,42 @@ class MySqlSchemaIntegrationTest {
     }
 
     @Test
+    void devSampleScheduleRefresherSkipsInactiveCityOnMySql84AndRestoresState() {
+        Clock fixedClock = Clock.fixed(Instant.parse("2027-01-05T19:00:00Z"), ZoneOffset.UTC);
+        Set<Long> beforeIds = scheduleRepository.findAll().stream()
+                .map(BusSchedule::getId)
+                .collect(Collectors.toSet());
+        List<Long> createdIds = new ArrayList<>();
+        Long blrId = cityRepository.findByCode("BLR").orElseThrow().getId();
+
+        try {
+            jdbcTemplate.update("UPDATE cities SET is_active = FALSE WHERE id = ?", blrId);
+            entityManager.clear();
+
+            DevSampleScheduleRefresher refresher =
+                    new DevSampleScheduleRefresher(routeRepository, busRepository, scheduleRepository, fixedClock, 1);
+
+            // 5 templates minus PNQ->BLR (inactive destination city BLR) == 4 created
+            int createdCount = refresher.refreshUpcomingSchedules();
+            assertThat(createdCount).isEqualTo(4);
+
+            List<BusSchedule> created = scheduleRepository.findAll().stream()
+                    .filter(s -> !beforeIds.contains(s.getId()))
+                    .toList();
+            created.forEach(s -> createdIds.add(s.getId()));
+            assertThat(created).hasSize(4);
+            assertThat(created).noneMatch(s -> s.getBaseFareInr().compareTo(new BigDecimal("1399.00")) == 0);
+        } finally {
+            if (!createdIds.isEmpty()) {
+                scheduleRepository.deleteAllById(createdIds);
+                scheduleRepository.flush();
+            }
+            jdbcTemplate.update("UPDATE cities SET is_active = TRUE WHERE id = ?", blrId);
+            entityManager.clear();
+        }
+    }
+
+    @Test
     void seatMapAvailabilityExecutesCorrectlyAndOrderIndependentlyOnMySql84() {
         Instant fixedNow = Instant.parse("2027-01-20T10:00:00Z");
         Clock fixedClock = Clock.fixed(fixedNow, ZoneOffset.UTC);

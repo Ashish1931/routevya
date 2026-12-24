@@ -56,7 +56,7 @@ $env:SPRING_PROFILES_ACTIVE = "dev"
 .\mvnw.cmd spring-boot:run
 ```
 
-With `SPRING_PROFILES_ACTIVE=dev`, Flyway loads the static sample catalog (`db/seed/R__seed_dev_sample_data.sql`) and `DevSampleScheduleRefresher` (`app.sample-seed.refresh-enabled=true`, `days-ahead=3`) idempotently inserts future `is_sample = TRUE` schedules using `Asia/Kolkata` service dates and UTC `DATETIME(3)` timestamps.
+With `SPRING_PROFILES_ACTIVE=dev`, Flyway loads the static sample catalog (`db/seed/R__seed_dev_sample_data.sql`) and `DevSampleScheduleRefresher` (`app.sample-seed.refresh-enabled=true`, `days-ahead=3`) runs **once at application startup** to idempotently insert future `is_sample = TRUE` schedules using `Asia/Kolkata` service dates and UTC `DATETIME(3)` timestamps. There is no background scheduler; restart a long-running development instance to roll forward its future schedule window.
 
 Verify (confirmed passing locally on 2026-12-23):
 1. Flyway migrates `V1__init_baseline.sql` using `routevya_migrator` and creates `flyway_schema_history`.

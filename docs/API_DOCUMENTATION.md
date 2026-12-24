@@ -133,14 +133,19 @@ Returns public bus details with structured amenities and operator name (`totalSe
 
 ### 6. `GET /api/v1/schedules/{scheduleId}/seats` *(Phase 3C)*
 
-Returns a read-only, point-in-time seat map and availability snapshot for a scheduled departure. Returns `404 Not Found` if the schedule does not exist, and `400 Bad Request` for non-numeric or non-positive (`<= 0`) schedule IDs.
+Returns a read-only, point-in-time seat map and availability snapshot for a scheduled departure.
 
-> **Snapshot limitation:** Availability reflects `snapshotAtUtc` only and does **not** lock or reserve seats. Concurrent booking requests must be validated atomically in Phase 3D when creating a booking draft.
+- `404 Not Found` — schedule does not exist.
+- `400 Bad Request` — non-numeric or non-positive (`<= 0`) `scheduleId`.
+- `409 Conflict` (`code: "SEAT_LAYOUT_NOT_CONFIGURED"`) — the bus's declared `totalSeats` does not match the number of configured physical records in `seats` (e.g., `10` declared seats with `0` or `8` seat rows). Missing seat records are never fabricated and partial maps are never returned as complete.
+
+> **Snapshot limitation:** Availability reflects `snapshotAtUtc` only and is **not** a reservation or lock. Concurrent booking requests must be validated and reconciled atomically in Phase 3D when creating a booking draft.
 
 > **Privacy & provenance:** Never exposes passenger names, contact emails/phones, booking IDs, display codes, or access tokens. `isSample` is `true` if any contributing entity (`schedule`, `bus`, `operator`, or `route`) is synthetic.
 
 **Seat status calculation rules (evaluated at injected UTC `Clock`):**
 - Physical seats are queried strictly for the schedule's bus, ordered by `deck`, `rowNum`, `colNum`.
+- `bus.totalSeats` must equal the physical seat count; otherwise `409 Conflict` (`SEAT_LAYOUT_NOT_CONFIGURED`) is returned.
 - Allocations with `RELEASED` or `EXPIRED` status are ignored (`AVAILABLE`).
 - Bookings with `CANCELLED` or `EXPIRED` status do not block seats even if a stale allocation row exists (`AVAILABLE`).
 - `CONFIRMED` bookings with active allocations resolve to `BOOKED` and do not expire.
@@ -148,7 +153,7 @@ Returns a read-only, point-in-time seat map and availability snapshot for a sche
 - `DRAFT` bookings with `HELD` allocation resolve to `HELD` only while `expiresAtUtc > snapshotAtUtc`; holds with `expiresAtUtc <= snapshotAtUtc` are treated as expired (`AVAILABLE`).
 - Aggregate counts always satisfy `totalSeats == availableSeats + heldSeats + bookedSeats`.
 
-**Example:** `GET /api/v1/schedules/12/seats` → `200 OK`
+**Example:** `GET /api/v1/schedules/12/seats` → `200 OK` *(all 8 seats shown)*
 ```json
 {
   "scheduleId": 12,
@@ -169,25 +174,26 @@ Returns a read-only, point-in-time seat map and availability snapshot for a sche
   "heldSeats": 1,
   "bookedSeats": 1,
   "seats": [
-    {
-      "seatId": 1,
-      "seatCode": "L1",
-      "deck": "LOWER",
-      "seatType": "SLEEPER",
-      "rowNum": 1,
-      "colNum": 1,
-      "status": "HELD"
-    },
-    {
-      "seatId": 2,
-      "seatCode": "L2",
-      "deck": "LOWER",
-      "seatType": "SLEEPER",
-      "rowNum": 1,
-      "colNum": 2,
-      "status": "BOOKED"
-    }
+    { "seatId": 1, "seatCode": "L1", "deck": "LOWER", "seatType": "SLEEPER", "rowNum": 1, "colNum": 1, "status": "HELD" },
+    { "seatId": 2, "seatCode": "L2", "deck": "LOWER", "seatType": "SLEEPER", "rowNum": 1, "colNum": 2, "status": "BOOKED" },
+    { "seatId": 3, "seatCode": "L3", "deck": "LOWER", "seatType": "SLEEPER", "rowNum": 2, "colNum": 1, "status": "AVAILABLE" },
+    { "seatId": 4, "seatCode": "L4", "deck": "LOWER", "seatType": "SLEEPER", "rowNum": 2, "colNum": 2, "status": "AVAILABLE" },
+    { "seatId": 5, "seatCode": "U1", "deck": "UPPER", "seatType": "SLEEPER", "rowNum": 1, "colNum": 1, "status": "AVAILABLE" },
+    { "seatId": 6, "seatCode": "U2", "deck": "UPPER", "seatType": "SLEEPER", "rowNum": 1, "colNum": 2, "status": "AVAILABLE" },
+    { "seatId": 7, "seatCode": "U3", "deck": "UPPER", "seatType": "SLEEPER", "rowNum": 2, "colNum": 1, "status": "AVAILABLE" },
+    { "seatId": 8, "seatCode": "U4", "deck": "UPPER", "seatType": "SLEEPER", "rowNum": 2, "colNum": 2, "status": "AVAILABLE" }
   ]
+}
+```
+
+**Example incomplete seat layout:** `GET /api/v1/schedules/99/seats` → `409 Conflict`
+```json
+{
+  "timestamp": "2027-01-05T19:00:00Z",
+  "status": 409,
+  "error": "Conflict",
+  "code": "SEAT_LAYOUT_NOT_CONFIGURED",
+  "message": "Seat layout is not fully configured for this schedule."
 }
 ```
 

@@ -219,7 +219,7 @@ class SeatAvailabilityApiIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status", is(400)));
 
-        // Bus with zero physical seat rows returns 200 OK with reconciled zero counts
+        // Bus with declared capacity 10 and zero physical seat rows -> 409 SEAT_LAYOUT_NOT_CONFIGURED
         BusOperator op = operatorRepository.findByCode("OP_SEAT_TEST").orElseThrow();
         Bus emptyBus = busRepository.save(new Bus(op, "SEAT-BUS-EMPTY", "Unconfigured", BusType.NON_AC_SEATER, 10, "[]", true));
         BusSchedule emptySchedule = scheduleRepository.save(new BusSchedule(
@@ -230,12 +230,26 @@ class SeatAvailabilityApiIntegrationTest {
         ));
 
         mockMvc.perform(get("/api/v1/schedules/{id}/seats", emptySchedule.getId()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalSeats", is(0)))
-                .andExpect(jsonPath("$.availableSeats", is(0)))
-                .andExpect(jsonPath("$.heldSeats", is(0)))
-                .andExpect(jsonPath("$.bookedSeats", is(0)))
-                .andExpect(jsonPath("$.seats", hasSize(0)));
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status", is(409)))
+                .andExpect(jsonPath("$.code", is("SEAT_LAYOUT_NOT_CONFIGURED")));
+
+        // Bus with declared capacity 10 but only 8 physical seat rows -> 409 SEAT_LAYOUT_NOT_CONFIGURED
+        Bus partialBus = busRepository.save(new Bus(op, "SEAT-BUS-PARTIAL", "Partial", BusType.NON_AC_SEATER, 10, "[]", true));
+        for (int i = 1; i <= 8; i++) {
+            seatRepository.save(new Seat(partialBus, "S" + i, SeatDeck.LOWER, SeatType.SEATER, i, 1));
+        }
+        BusSchedule partialSchedule = scheduleRepository.save(new BusSchedule(
+                route, partialBus, LocalDate.of(2027, 1, 12),
+                Instant.parse("2027-01-12T01:30:00Z"),
+                Instant.parse("2027-01-12T05:00:00Z"),
+                new BigDecimal("400.00"), ScheduleStatus.SCHEDULED, true
+        ));
+
+        mockMvc.perform(get("/api/v1/schedules/{id}/seats", partialSchedule.getId()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status", is(409)))
+                .andExpect(jsonPath("$.code", is("SEAT_LAYOUT_NOT_CONFIGURED")));
     }
 
     private Booking createBooking(

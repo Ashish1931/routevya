@@ -9,7 +9,7 @@ Repository: [https://github.com/Ashish1931/routevya](https://github.com/Ashish19
 ## Current Phase
 
 **Phase 3C — Sample Data Refresh & Seat Map / Availability API** (branch `feature/phase-3c-seat-availability-api`, targeting `development` after Phase 3B merged at `9d090f0`):
-- **Development sample data refresh:** `DevSampleScheduleRefresher` (`@Profile("dev")` + `app.sample-seed.refresh-enabled=true`) keeps rolling future `is_sample = TRUE` schedules available across `PNQ→BOM`, `BOM→PNQ`, `PNQ→GOI`, and `PNQ→BLR` using `Asia/Kolkata` service dates and UTC timestamps. Never runs in production.
+- **Development sample data refresh:** `DevSampleScheduleRefresher` (`@Profile("dev")` + `app.sample-seed.refresh-enabled=true`) runs once at startup to populate future `is_sample = TRUE` schedules across `PNQ→BOM`, `BOM→PNQ`, `PNQ→GOI`, and `PNQ→BLR` using `Asia/Kolkata` service dates and UTC timestamps (restart a long-running dev server to roll the window forward). Never runs in production.
 - **Seat map & availability API:** Read-only `GET /api/v1/schedules/{scheduleId}/seats` returning physical layout, point-in-time seat status (`AVAILABLE`, `HELD`, `BOOKED`), and reconciled counts with zero passenger/PII leakage.
 - **Phase 3B discovery & search APIs** (merged in `development`): `GET /api/v1/cities`, `GET /api/v1/routes`, `GET /api/v1/buses/search`, `GET /api/v1/buses/{id}` (plus `GET /api/v1/health`).
 - **Phase 3A database foundation** (merged in `development`): 9 MySQL 8.4 tables, composite FKs, generated active flags, UTC `Clock`, real MySQL 8.4 CI.
