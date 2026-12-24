@@ -7,6 +7,8 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -22,7 +24,15 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(BadRequestException.class)
     public ResponseEntity<Map<String, Object>> handleBadRequest(BadRequestException ex) {
-        return buildError(HttpStatus.BAD_REQUEST, "Bad Request", ex.getMessage(), null);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("timestamp", Instant.now().toString());
+        body.put("status", HttpStatus.BAD_REQUEST.value());
+        body.put("error", "Bad Request");
+        if (ex.getCode() != null && !ex.getCode().isBlank()) {
+            body.put("code", ex.getCode());
+        }
+        body.put("message", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
     }
 
     @ExceptionHandler(ResourceNotFoundException.class)
@@ -32,14 +42,30 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(ConflictException.class)
     public ResponseEntity<Map<String, Object>> handleConflict(ConflictException ex) {
+        return buildConflict(ex.getCode(), ex.getMessage());
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<Map<String, Object>> handleDataIntegrity(DataIntegrityViolationException ex) {
+        log.warn("Data integrity conflict during request processing");
+        return buildConflict("BOOKING_CONFLICT", "The requested seats or booking could not be reserved due to a conflict.");
+    }
+
+    @ExceptionHandler(PessimisticLockingFailureException.class)
+    public ResponseEntity<Map<String, Object>> handleLockFailure(PessimisticLockingFailureException ex) {
+        log.warn("Lock conflict during concurrent booking request");
+        return buildConflict("BOOKING_CONFLICT", "Another request is updating this schedule. Please retry.");
+    }
+
+    private ResponseEntity<Map<String, Object>> buildConflict(String code, String message) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("timestamp", Instant.now().toString());
         body.put("status", HttpStatus.CONFLICT.value());
         body.put("error", "Conflict");
-        if (ex.getCode() != null && !ex.getCode().isBlank()) {
-            body.put("code", ex.getCode());
+        if (code != null && !code.isBlank()) {
+            body.put("code", code);
         }
-        body.put("message", ex.getMessage());
+        body.put("message", message);
         return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
     }
 

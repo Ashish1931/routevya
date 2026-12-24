@@ -11,4 +11,9 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
     Optional<Booking> findByAccessTokenHash(String accessTokenHash);
     Optional<Booking> findByDisplayCode(String displayCode);
     List<Booking> findByStatusAndExpiresAtUtcLessThanEqual(BookingStatus status, Instant cutoffUtc);
+    List<Booking> findBySchedule_IdAndStatusAndExpiresAtUtcLessThanEqual(
+            Long scheduleId,
+            BookingStatus status,
+            Instant cutoffUtc
+    );
 }
