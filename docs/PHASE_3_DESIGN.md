@@ -246,7 +246,7 @@ All responses use typed Java record DTOs (never JPA entities). Errors return con
 | `GET /api/v1/buses/{id}` | Bus & operator details, amenities, seat summary | Path `{id}` | `200`, `404` |
 | `GET /api/v1/schedules/{id}/seats` | Schedule seat map (`AVAILABLE`, `HELD`, `CONFIRMED`) | Path `{id}` | `200`, `404` |
 | `POST /api/v1/bookings/drafts` | Create time-limited booking **draft** (`expires_at_utc = now + draftHoldDuration`) | JSON body | `201`, `400`, `404`, `409` |
-| `GET /api/v1/bookings/current` | Retrieve single draft via opaque token (no numeric ID, masked PII) | Header `X-Booking-Token: <43-char-token>` | `200`, `400`, `404` |
+| `GET /api/v1/bookings/current` | Retrieve single draft via opaque token (no numeric ID, masked PII, `Cache-Control: no-store`) | Header `X-Booking-Token: <43-char-token>` | `200`, `400`, `404`, `409`, `410` |
 
 *(If a REST path form `GET /api/v1/bookings/{opaqueToken}` is ever considered for compatibility, document proxy/history logging trade-offs explicitly and keep `X-Booking-Token` as the primary secure design.)*
 
@@ -402,7 +402,7 @@ Therefore, **Phase 3D booking-draft creation MUST:**
    - Duplicate active seat rejected by `uk_bseats_active_seat`; expired seat (`active_flag = NULL`) can be re-held.
 4. **Time & expiry tests:** Fixed `Clock` testing boundary cases (`now == expiresAt - 1ms` still valid; `now == expiresAt` expired) regardless of host JVM timezone.
 5. **Service unit tests (Mockito):** Server-side fare calculation ignoring client values, expired-draft release, `409 Conflict` mapping.
-6. **Controller / API tests (`MockMvc`):** `200`/`201`/`400`/`404`/`409`, `X-Booking-Token` header-only delivery (`Cache-Control: no-store`), no numeric `id` in response, no sensitive header logging. *(Masked PII retrieval via `GET /api/v1/bookings/current` is deferred.)*
+6. **Controller / API tests (`MockMvc`):** `200`/`201`/`400`/`404`/`409`/`410`, `X-Booking-Token` header-only delivery and `Cache-Control: no-store` on all retrieval outcomes (including `500`), masked contact fields, no numeric `id` in response, and no sensitive header logging.
 7. **Concurrency integration test (real MySQL 8.4 — implemented in `MySqlSchemaIntegrationTest`):** Two concurrent threads calling `createDraft` for the same `(schedule_id, seat_id)` — assert **exactly one success** and **exactly one conflict**, with exactly one `active_flag = 1` row.
 
 ---

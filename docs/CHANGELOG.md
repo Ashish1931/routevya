@@ -4,6 +4,11 @@ All notable changes to Routevya will be documented in this file.
 
 ## [0.7.0-alpha] - 2026-12-24 — Phase 3E Booking Draft Retrieval
 
+### Fixed (PR #6 Review)
+- Aligned malformed token handling on `GET /api/v1/bookings/current` with the Phase 3 security decision: malformed and unknown tokens now both return identical generic `404 Not Found` (`BOOKING_NOT_FOUND`, `"Booking not found."`, input not echoed). Missing/blank headers continue returning `400 MISSING_BOOKING_TOKEN`.
+- Added `BookingNoStoreInterceptor` registered on `/api/v1/bookings/current` so **every** HTTP outcome (`200`, `400`, `404`, `409`, `410`, and `500`) carries `Cache-Control: no-store`.
+- Updated `docs/PHASE_3_DESIGN.md` status codes table (`200`, `400`, `404`, `409`, `410`), removed outdated deferred masked-PII note, and added `BookingNoStoreErrorHeaderTest` plus header assertions on every error status in `BookingRetrievalApiIntegrationTest`.
+
 ### Added
 - Read-only `GET /api/v1/bookings/current` (`BookingController`, `BookingRetrievalService`) accepting the opaque 256-bit CSPRNG token solely via the `X-Booking-Token` request header (`Cache-Control: no-store`, never echoed in response or logs).
 - Token validation & constant-time hash verification (`BookingTokenService.isValidAccessTokenFormat`, `hashesEqual` via `MessageDigest.isEqual`).
