@@ -4,6 +4,12 @@ All notable changes to Routevya will be documented in this file.
 
 ## [0.8.0-alpha] - 2026-12-24 — Phase 3F Security & Operational Hardening
 
+### Fixed (PR #7 Review)
+- **Rate-limit log amplification (`BookingRateLimitInterceptor`):** Replaced per-request `WARN` logging on HTTP `429` with a bounded `O(1)` periodic summary per bucket (max 1 `WARN`/min/bucket with `suppressedSinceLastLog`), preserving `Retry-After`, `Cache-Control: no-store`, and zero IP/token/hash/PII logging.
+- **Active rate-limit state preservation (`InMemoryRateLimiter`):** Stopped evicting active client entries when `max-tracked-clients` is full. Expired entries are reclaimed first; if all slots remain active, untracked IPs fail safely with `429` (`O(1)` fast path via tracked `earliestWindowEnd`), preserving existing clients' limits and strict heap bounds.
+- **IPv4-mapped IPv6 CIDR normalization (`ClientIpResolver`):** Properly maps prefixes `96..128` (e.g., `::ffff:10.0.0.0/104` → `10.0.0.0/8`, including hex form) and explicitly rejects invalid mapped prefixes `< 96` or `> 128` instead of misinterpreting them as IPv4 prefixes.
+- **Tests:** Added `BookingRateLimitLogTest`, expanded `InMemoryRateLimiterTest` (overflow preservation + 16-thread concurrency), and expanded `ClientIpResolverTest` (mapped IPv6 CIDR normalization & invalid prefix rejection).
+
 ### Added
 - **Production profile (`application-prod.yml`):** Disables Hibernate 7.4 JDBC error logging (`hibernate.jdbc.log.errors=false`), excludes `db/seed`, disables `app.sample-seed.refresh-enabled`, and suppresses Spring Boot default error message/binding/stacktrace/exception fields.
 - **Production-safe exception logging (`GlobalExceptionHandler`):** Generates opaque correlation UUIDs (`errorRef`) on unexpected `500` responses; in `prod`, logs only `errorRef` and exception/root-cause class names (zero messages, stack traces, tokens, hashes, or PII) while retaining diagnostics in non-`prod` profiles.

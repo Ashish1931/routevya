@@ -322,7 +322,9 @@ Retrieves a single **active** `DRAFT` booking in a strictly read-only transactio
 
 `POST /api/v1/bookings/drafts` and `GET /api/v1/bookings/current` are protected by independent, bounded in-memory per-client-IP rate limiters (`app.rate-limit.*`):
 - **Defaults:** `5/min/IP` for draft creation, `30/min/IP` for draft retrieval, `max-tracked-clients = 10000` per endpoint bucket.
-- **Proxy trust:** `X-Forwarded-For` is ignored unless the direct socket peer matches `app.rate-limit.trusted-proxies` (IPv4/IPv6 exact IPs or CIDRs). Trusted chains are peeled right-to-left with zero DNS lookups.
+- **Capacity overflow:** Expired entries are reclaimed first. Active entries are **never** evicted to admit new IPs; when full of active entries, untracked IPs receive `429 RATE_LIMIT_EXCEEDED` with `Retry-After` based on the earliest active window expiration (preserving existing clients' limits and bounding heap memory).
+- **Logging:** Controlled periodic `WARN` summary per endpoint bucket (1/min, reporting `suppressedSinceLastLog`), zero IPs/tokens/hashes/PII.
+- **Proxy trust:** `X-Forwarded-For` is ignored unless the direct socket peer matches `app.rate-limit.trusted-proxies` (IPv4/IPv6 exact IPs or CIDRs). IPv4-mapped IPv6 CIDRs require prefix `96..128` and normalize to IPv4 `/0..32`. Trusted chains are peeled right-to-left with zero DNS lookups.
 - **Scope note:** In-memory rate limits apply **per JVM process** and are not shared across multiple backend replicas.
 - **`Retry-After`:** Exposed in CORS (`CorsConfig`) alongside `X-Booking-Token`.
 
