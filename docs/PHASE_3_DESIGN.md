@@ -1,6 +1,6 @@
 # Phase 3 Technical Design — Schema, APIs, Seat Safety & Testing
 
-> **Status:** Partially Implemented — **Phase 3A** (`8942c53`), **Phase 3B** (`9d090f0`), **Phase 3C** (`163e673`), and **Phase 3D** (`85e1683`) are merged into `development`. **Phase 3E** (`GET /api/v1/bookings/current`, read-only retrieval via `X-Booking-Token`, constant-time SHA-256 verification, masked PII, zero internal DB IDs, `Cache-Control: no-store`, `410 BOOKING_DRAFT_EXPIRED`) is implemented on `feature/phase-3e-booking-draft-retrieval`. **Deferred (not implemented yet):** final confirmation, payments, cancellation workflows, seat-hold renewal, scheduled expiry jobs, frontend booking integration, and Agentic Web integration.
+> **Status:** Implemented through **Phase 3F** — **Phase 3A** (`8942c53`), **Phase 3B** (`9d090f0`), **Phase 3C** (`163e673`), **Phase 3D** (`85e1683`), **Phase 3E** (`d03e879`, PR #6), and **Phase 3F** (`56229d6`, PR #7 — production-safe logging, bounded per-IP rate limiting, and scheduled `FOR UPDATE SKIP LOCKED` booking-expiry sweep) are merged into `development`. **Phase 3G** ([PHASE_3G_PAYMENT_CONFIRMATION_ADR.md](PHASE_3G_PAYMENT_CONFIRMATION_ADR.md)) is **proposed and under PR #8 review (not merged)**. **Not implemented:** payment initiation, payment provider integration, webhooks, final booking confirmation, cancellation/refund workflows, seat-hold renewal, frontend booking integration, and Agentic Web integration.
 
 ## Confirmed Decisions
 
