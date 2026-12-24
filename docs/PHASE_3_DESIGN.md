@@ -218,7 +218,7 @@ Short human-readable references like `RV-DRAFT-8F3K2P` carry only ~30 bits of en
 
 ### Collision, Enumeration & Exposure Controls
 
-1. **Collision prevention:** 256 bits of CSPRNG entropy yields a negligible collision probability (~2⁻¹²⁸ birthday bound); `UNIQUE(access_token_hash)` catches any theoretical collision at insert time with a bounded retry loop (up to 3 attempts) on `display_code` or token hash conflict.
+1. **Collision prevention (implemented in Phase 3D):** 256 bits of CSPRNG entropy yields a negligible collision probability (~2⁻¹²⁸ birthday bound); `UNIQUE(access_token_hash)` and `UNIQUE(display_code)` catch any theoretical collision at insert time. The non-transactional coordinator (`BookingDraftService`) invokes `BookingDraftAttemptService.createDraftAttempt(...)` (`@Transactional(propagation = Propagation.REQUIRES_NEW)`) and retries up to **3 attempts** with fresh identifiers **only** on `uk_bookings_display_code` or `uk_bookings_access_token_hash` violations. Failed attempts roll back completely (zero partial rows, no token returned). Seat conflicts, validation errors, FK violations, and unrelated integrity errors fail immediately without retry; 3 consecutive collisions return `409 Conflict` (`BOOKING_CONFLICT`).
 2. **Enumeration resistance:** Random 256-bit tokens cannot be sequentially walked or guessed. Numeric primary key `bookings.id` is **never** exposed in URLs, JSON payloads, or error messages.
 3. **Hash-at-rest:** Only `SHA-256(access_token)` is stored in MySQL (`access_token_hash`). Even a read-only SQL dump cannot replay active booking retrieval tokens.
 4. **Constant-time verification:** Compare hashes using `MessageDigest.isEqual(...)` (and query by exact indexed SHA-256 hash).
@@ -345,11 +345,11 @@ Phase 3C (`GET /api/v1/schedules/{scheduleId}/seats`) is strictly **read-only**:
 However, in MySQL 8.4 (`V2__create_booking_schema.sql`), the stored generated columns **`active_flag`** and **`active_passenger_flag`** remain `1` for as long as `booking_seats.allocation_status` is `HELD` or `CONFIRMED`. Consequently, `UNIQUE(schedule_id, seat_id, active_flag)` and `UNIQUE(passenger_id, active_passenger_flag)` will continue rejecting new active allocations until stale rows are updated.
 
 Therefore, **Phase 3D booking-draft creation MUST:**
-1. Transition stale `HELD` allocations belonging to expired `DRAFT` bookings (`expires_at_utc <= nowUtc`) to `EXPIRED` (or `RELEASED`).
-2. Ensure `CANCELLED` bookings never retain `HELD`/`CONFIRMED` allocations that block future seat assignments.
-3. Perform stale-allocation reconciliation and new seat allocation inside the **same safe transaction** (before inserting new holds).
-4. Keep the MySQL `UNIQUE` constraints on `active_flag` and `active_passenger_flag` as the final storage-engine guard against duplicate active seat allocations.
-5. Handle concurrent booking requests atomically (schedule-level `PESSIMISTIC_WRITE` lock + `409 Conflict` mapping on constraint violation).
+1. Transition all stale active allocations (`HELD` **or** `CONFIRMED`) belonging to expired `DRAFT` bookings (`expires_at_utc <= nowUtc`) or already-`EXPIRED` bookings to `EXPIRED`.
+2. Transition all stale active allocations (`HELD` **or** `CONFIRMED`) belonging to `CANCELLED` bookings to `RELEASED` so they never block future seat assignments.
+3. Perform stale-allocation reconciliation and new seat allocation inside the **same safe transaction** (before inserting new holds), flushing updates so MySQL flips `active_flag` and `active_passenger_flag` to `NULL`.
+4. Leave genuinely `CONFIRMED` bookings (`bookings.status = 'CONFIRMED'`) and active non-expired `DRAFT` holds untouched.
+5. Keep the MySQL `UNIQUE` constraints on `active_flag` and `active_passenger_flag` as the final storage-engine guard against duplicate active seat allocations and handle concurrent requests atomically (`PESSIMISTIC_WRITE` lock + `409 Conflict` mapping).
 
 ---
 
