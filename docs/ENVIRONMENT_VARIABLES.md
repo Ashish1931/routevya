@@ -32,6 +32,18 @@ This allows running `.\mvnw.cmd spring-boot:run` from either the repository root
 | `DB_MIGRATION_USERNAME` | Backend (Flyway) | `routevya_migrator` | Flyway DDL migration MySQL username |
 | `DB_MIGRATION_PASSWORD` | Backend (Flyway) | *(empty)* | Flyway migration MySQL password — **secret, never commit** |
 | `CORS_ALLOWED_ORIGINS` | Backend | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated allowed browser origins |
+| `BOOKING_DRAFT_HOLD_DURATION` | Backend | `PT15M` | ISO-8601 duration for `DRAFT` seat holds |
+| `BOOKING_EXPIRY_SWEEP_ENABLED` | Backend | `true` | Enables background expiry sweep for abandoned drafts |
+| `BOOKING_EXPIRY_SWEEP_INTERVAL_MS` | Backend | `60000` | Fixed delay (ms) between expiry sweep runs |
+| `BOOKING_EXPIRY_SWEEP_INITIAL_DELAY_MS` | Backend | `30000` | Initial delay (ms) before first expiry sweep |
+| `BOOKING_EXPIRY_SWEEP_BATCH_SIZE` | Backend | `50` | Maximum expired `DRAFT` rows processed per sweep |
+| `RATE_LIMIT_ENABLED` | Backend | `true` | Enables per-client-IP in-memory API rate limiting |
+| `RATE_LIMIT_MAX_TRACKED_CLIENTS` | Backend | `10000` | Hard cap on tracked client IPs per endpoint bucket |
+| `RATE_LIMIT_TRUSTED_PROXIES` | Backend | *(empty)* | Comma-separated trusted proxy IPv4/IPv6 IPs or CIDRs allowed to supply `X-Forwarded-For` |
+| `RATE_LIMIT_DRAFT_CREATION_MAX_REQUESTS` | Backend | `5` | Max `POST /api/v1/bookings/drafts` requests per IP per window |
+| `RATE_LIMIT_DRAFT_CREATION_WINDOW` | Backend | `PT1M` | ISO-8601 window for draft-creation rate limit |
+| `RATE_LIMIT_DRAFT_RETRIEVAL_MAX_REQUESTS` | Backend | `30` | Max `GET /api/v1/bookings/current` requests per IP per window |
+| `RATE_LIMIT_DRAFT_RETRIEVAL_WINDOW` | Backend | `PT1M` | ISO-8601 window for draft-retrieval rate limit |
 | `VITE_API_BASE_URL` | Frontend | `http://localhost:8080/api/v1` | Public backend API base URL (non-secret) |
 | `VITE_APP_TITLE` | Frontend | `Routevya — Intercity Bus Travel` | Public UI title |
 | `MYSQL_DATABASE` | Docker | `bus_booking_db` | Used only by optional `docker-compose.yml` |

@@ -2,6 +2,20 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.8.0-alpha] - 2026-12-24 — Phase 3F Security & Operational Hardening
+
+### Added
+- **Production profile (`application-prod.yml`):** Disables Hibernate 7.4 JDBC error logging (`hibernate.jdbc.log.errors=false`), excludes `db/seed`, disables `app.sample-seed.refresh-enabled`, and suppresses Spring Boot default error message/binding/stacktrace/exception fields.
+- **Production-safe exception logging (`GlobalExceptionHandler`):** Generates opaque correlation UUIDs (`errorRef`) on unexpected `500` responses; in `prod`, logs only `errorRef` and exception/root-cause class names (zero messages, stack traces, tokens, hashes, or PII) while retaining diagnostics in non-`prod` profiles.
+- **Configurable per-IP in-memory rate limiting:** Added `RateLimitProperties`, `ClientIpResolver` (IPv4/IPv6 CIDR, zero DNS lookups, strict trusted-proxy peeling, untrusted `X-Forwarded-For` spoofing ignored), `InMemoryRateLimiter` (bounded map with expired-then-oldest eviction, injected UTC `Clock`), and `BookingRateLimitInterceptor` registered after `BookingNoStoreInterceptor` (`POST /api/v1/bookings/drafts` `5/min/IP`, `GET /api/v1/bookings/current` `30/min/IP`, independent buckets, `429 RATE_LIMIT_EXCEEDED` + `Retry-After`, `Cache-Control: no-store` preserved on retrieval `429`s). Exposed `Retry-After` in `CorsConfig`.
+- **Scheduled expiry sweep for abandoned drafts:** Added `BookingExpiryProperties`, `SchedulingConfig`, `ExpiredDraftRef` projection, `BusScheduleRepository.findByIdForUpdateSkipLocked` (`FOR UPDATE SKIP LOCKED`, Hibernate `Timeouts.SKIP_LOCKED_MILLI = -2`), `BookingExpirySweepBatchService` (`REQUIRES_NEW` per schedule), `BookingExpirySweepService` (ascending `schedule_id` order, bounded batch size, UTC `Clock`, aggregate-only logging), and `BookingExpirySweepScheduler` (`fixedDelay`). Transitions expired `DRAFT` (`expiresAtUtc <= nowUtc`) and `HELD` allocations to `EXPIRED` without touching `CONFIRMED`, `CANCELLED`, or `RELEASED` rows.
+- **Tests:** `ProductionLoggingConfigTest`, `ClientIpResolverTest`, `InMemoryRateLimiterTest`, `BookingRateLimitApiIntegrationTest`, `BookingExpirySweepIntegrationTest`, and `expirySweepExpiresDraftsClearsActiveFlagAndSkipsLockedScheduleOnMySql84` in `MySqlSchemaIntegrationTest`.
+
+### Changed
+- Zero database migrations (`V1`, `V2`, and `R__seed_dev_sample_data.sql` unchanged).
+- Disabled `app.rate-limit.enabled` and `app.booking.expiry-sweep.enabled` in `application-test.yml` so shared fixed-clock functional test suites stay deterministic; dedicated tests enable and verify both features.
+- Updated `README.md`, `docs/SECURITY.md`, `docs/ENVIRONMENT_VARIABLES.md`, `docs/API_DOCUMENTATION.md`, `docs/PHASE_3_DESIGN.md`, and `docs/TESTING.md`.
+
 ## [0.7.0-alpha] - 2026-12-24 — Phase 3E Booking Draft Retrieval
 
 ### Fixed (PR #6 Review)

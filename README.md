@@ -8,13 +8,16 @@ Repository: [https://github.com/Ashish1931/routevya](https://github.com/Ashish19
 
 ## Current Phase
 
-**Phase 3E — Booking Draft Retrieval** (branch `feature/phase-3e-booking-draft-retrieval`, targeting `development` after Phase 3D merged at `85e1683`):
-- **Draft retrieval API:** Read-only `GET /api/v1/bookings/current` using `X-Booking-Token` header, returning sanitized draft details with masked contact email/phone, zero internal DB IDs, `Cache-Control: no-store`, and `410 Gone` (`BOOKING_DRAFT_EXPIRED`) on expired drafts without mutating state.
+**Phase 3F — Security & Operational Hardening** (branch `feature/phase-3f-security-ops-hardening`, targeting `development` after Phase 3E merged at `d03e879`):
+- **Production-safe logging:** `application-prod.yml` disables Hibernate 7.4 JDBC error logging (`hibernate.jdbc.log.errors=false`), excludes `db/seed`, disables `app.sample-seed.refresh-enabled`, suppresses Spring Boot error details, and `GlobalExceptionHandler` logs only opaque correlation IDs and exception class names in `prod`.
+- **Per-IP API rate limiting:** Configurable bounded in-memory limiter (`app.rate-limit.*`) protecting `POST /api/v1/bookings/drafts` (5/min/IP) and `GET /api/v1/bookings/current` (30/min/IP) independently, with strict trusted-proxy resolution (IPv4/IPv6 CIDR, spoofing ignored by default), `429 Too Many Requests` + `Retry-After`, `Cache-Control: no-store` preserved on retrieval `429`s, and per-JVM scope clearly documented.
+- **Scheduled expiry sweep:** Configurable background sweep (`app.booking.expiry-sweep.*`, default 60s / batch 50) using `FOR UPDATE SKIP LOCKED` in ascending `schedule_id` order to transition expired `DRAFT` bookings and their `HELD` allocations to `EXPIRED` safely and idempotently.
+- **Phase 3E booking draft retrieval** (merged in `development` at `d03e879`): Read-only `GET /api/v1/bookings/current` (`X-Booking-Token`, masked PII, zero internal IDs, generic `404` on malformed/unknown tokens, `Cache-Control: no-store` on every response).
 - **Phase 3D booking drafts & seat holds** (merged in `development`): `POST /api/v1/bookings/drafts` (15-minute `HELD` holds, stale-allocation reconciliation, lock-first `PESSIMISTIC_WRITE`, 3-attempt collision retry via `REQUIRES_NEW`, `X-Booking-Token` header-only CSPRNG delivery).
 - **Phase 3C seat map & sample refresh** (merged in `development`): `GET /api/v1/schedules/{scheduleId}/seats` (`409 SEAT_LAYOUT_NOT_CONFIGURED`) and startup-only `DevSampleScheduleRefresher` (`@Profile("dev")`).
 - **Phase 3B discovery & search APIs** (merged in `development`): `GET /api/v1/cities`, `GET /api/v1/routes`, `GET /api/v1/buses/search`, `GET /api/v1/buses/{id}` (plus `GET /api/v1/health`).
 - **Phase 3A database foundation** (merged in `development`): 9 MySQL 8.4 tables, composite FKs, generated active flags, UTC `Clock`, real MySQL 8.4 CI.
-- Final confirmation, payment processing, cancellation workflows, seat-hold renewal, scheduled expiry jobs, frontend booking integration, and Agentic Web integration are deferred to later milestones.
+- Final confirmation, payment processing, cancellation workflows, seat-hold renewal, frontend booking integration, and Agentic Web integration are deferred to later milestones.
 
 ## Repository Structure
 

@@ -8,9 +8,26 @@
 - **Explicit CORS:** Only configured origins (`CORS_ALLOWED_ORIGINS`) are permitted for `/api/**`.
 - **Frontend secret boundary:** Only non-secret `VITE_*` variables are exposed to client code.
 
+## Phase 3D–3F Security & Operational Hardening
+
+- **Opaque booking tokens:** `POST /api/v1/bookings/drafts` generates 256-bit CSPRNG Base64URL tokens (`43` chars), stores only SHA-256 hex digests at rest, and delivers the plaintext token once via `X-Booking-Token` (`Cache-Control: no-store`).
+- **Retrieval privacy & cache protection:** `GET /api/v1/bookings/current` verifies tokens in constant time (`MessageDigest.isEqual`), masks contact email/phone, omits internal DB IDs, returns identical generic `404 BOOKING_NOT_FOUND` for both malformed and unknown tokens, and sets `Cache-Control: no-store` on **every** response (`200`, `400`, `404`, `409`, `410`, `429`, `500`).
+- **Production-safe logging (`application-prod.yml`):**
+  - Disables Hibernate 7.4 JDBC error logging (`hibernate.jdbc.log.errors=false`) so nested constraint-violation messages cannot expose bound values, SHA-256 hashes, or contact details.
+  - Excludes `db/seed` and forces `app.sample-seed.refresh-enabled=false`.
+  - Sets `server.error.include-message/binding-errors/stacktrace=never` and `include-exception=false`.
+  - In `prod`, `GlobalExceptionHandler` logs only an opaque correlation UUID (`errorRef`) and exception class names — never full exception objects, messages, stack traces, headers, request bodies, tokens, hashes, or raw PII. Non-`prod` profiles retain full diagnostic logging.
+- **Per-client-IP rate limiting (`app.rate-limit.*`):**
+  - Independent bounded in-memory fixed-window limits on `POST /api/v1/bookings/drafts` (default `5/min/IP`) and `GET /api/v1/bookings/current` (default `30/min/IP`).
+  - Strictly ignores `X-Forwarded-For` unless `remoteAddr` matches an explicitly configured trusted proxy IP or CIDR (IPv4/IPv6). Walks trusted chains right-to-left with zero DNS lookups.
+  - Returns HTTP `429 Too Many Requests` with `Retry-After` and safe generic JSON (preserving `Cache-Control: no-store` on retrieval).
+  - **Limitation:** Limits are per JVM process (not distributed across multiple replicas). Multi-instance deployments should supplement or replace with gateway/Redis-backed limiting.
+- **Deadlock-safe expiry sweep (`app.booking.expiry-sweep.*`):** Uses `FOR UPDATE SKIP LOCKED` on `bus_schedules` in ascending ID order so background expiry never blocks live draft writes, never touches `CONFIRMED`/`CANCELLED` bookings, and logs aggregate counts only.
+
 ## Production Considerations (Phase 6)
 
 - Replace `useSSL=false` with verified TLS in production JDBC URLs.
-- Use a least-privilege database user rather than `root`.
-- Serve frontend and backend over HTTPS.
-- Add rate limiting, audit logging, and confirmation gates before consequential booking operations.
+- Use separated least-privilege database users (`routevya_app` DML-only, `routevya_migrator` DDL).
+- Serve frontend and backend over HTTPS and configure `RATE_LIMIT_TRUSTED_PROXIES` strictly to the actual reverse proxy CIDR(s).
+- Evaluate distributed rate limiting (e.g., Redis or API gateway) before horizontal scaling.
+- Add audit logging and confirmation gates before consequential booking/payment operations.
