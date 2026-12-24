@@ -57,4 +57,13 @@ public interface BookingSeatRepository extends JpaRepository<BookingSeat, Long> 
               )
             """)
     List<BookingSeat> findStaleActiveAllocationsForSchedule(@Param("scheduleId") Long scheduleId);
+
+    @Query("""
+            SELECT bs FROM BookingSeat bs
+            JOIN FETCH bs.seat s
+            JOIN FETCH bs.passenger p
+            WHERE bs.booking.id = :bookingId
+            ORDER BY s.deck ASC, s.rowNum ASC, s.colNum ASC
+            """)
+    List<BookingSeat> findDetailedByBookingId(@Param("bookingId") Long bookingId);
 }
