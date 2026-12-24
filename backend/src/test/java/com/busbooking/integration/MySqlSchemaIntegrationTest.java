@@ -29,6 +29,7 @@ import com.busbooking.repository.BusRouteRepository;
 import com.busbooking.repository.BusScheduleRepository;
 import com.busbooking.repository.CityRepository;
 import com.busbooking.repository.SeatRepository;
+import com.busbooking.service.DevSampleScheduleRefresher;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.sql.Connection;
@@ -36,9 +37,13 @@ import java.sql.DriverManager;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.TimeZone;
+import java.util.stream.Collectors;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -494,6 +499,60 @@ class MySqlSchemaIntegrationTest {
                 cityRepository.deleteById(str.getId());
             }
             cityRepository.flush();
+        }
+    }
+
+    @Test
+    void devSampleScheduleRefresherPopulatesFutureIstSchedulesIdempotentlyOnMySql84() {
+        // 2027-01-05 19:00 UTC == 2027-01-06 00:30 IST
+        Clock fixedClock = Clock.fixed(Instant.parse("2027-01-05T19:00:00Z"), ZoneOffset.UTC);
+        Set<Long> beforeIds = scheduleRepository.findAll().stream()
+                .map(BusSchedule::getId)
+                .collect(Collectors.toSet());
+        List<Long> createdIds = new ArrayList<>();
+
+        try {
+            DevSampleScheduleRefresher refresher =
+                    new DevSampleScheduleRefresher(routeRepository, busRepository, scheduleRepository, fixedClock, 3);
+
+            int firstRunCreated = refresher.refreshUpcomingSchedules();
+            int secondRunCreated = refresher.refreshUpcomingSchedules();
+
+            assertThat(firstRunCreated).isEqualTo(15);
+            assertThat(secondRunCreated).isZero();
+
+            List<BusSchedule> created = scheduleRepository.findAll().stream()
+                    .filter(s -> !beforeIds.contains(s.getId()))
+                    .toList();
+            assertThat(created).hasSize(15);
+            created.forEach(s -> createdIds.add(s.getId()));
+
+            assertThat(created).allSatisfy(s -> {
+                assertThat(s.isSample()).isTrue();
+                assertThat(s.getServiceDate()).isBetween(LocalDate.of(2027, 1, 7), LocalDate.of(2027, 1, 9));
+            });
+
+            // Verify raw MySQL storage of IST service_date and UTC departure_at_utc on a refreshed schedule
+            BusSchedule morning = created.stream()
+                    .filter(s -> s.getServiceDate().equals(LocalDate.of(2027, 1, 7))
+                            && s.getBaseFareInr().compareTo(new BigDecimal("699.00")) == 0)
+                    .findFirst()
+                    .orElseThrow();
+            String rawDate = jdbcTemplate.queryForObject(
+                    "SELECT CAST(service_date AS CHAR) FROM bus_schedules WHERE id = ?",
+                    String.class, morning.getId()
+            );
+            String rawDep = jdbcTemplate.queryForObject(
+                    "SELECT DATE_FORMAT(departure_at_utc, '%Y-%m-%dT%H:%i:%s.%f') FROM bus_schedules WHERE id = ?",
+                    String.class, morning.getId()
+            );
+            assertThat(rawDate).isEqualTo("2027-01-07");
+            assertThat(rawDep).isEqualTo("2027-01-07T01:30:00.000000");
+        } finally {
+            if (!createdIds.isEmpty()) {
+                scheduleRepository.deleteAllById(createdIds);
+                scheduleRepository.flush();
+            }
         }
     }
 }

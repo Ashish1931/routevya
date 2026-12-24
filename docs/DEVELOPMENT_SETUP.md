@@ -48,6 +48,16 @@ Set-Location .\backend
 .\mvnw.cmd spring-boot:run
 ```
 
+For local demos with future sample schedules across `PNQ→BOM`, `BOM→PNQ`, `PNQ→GOI`, and `PNQ→BLR`, activate the `dev` profile (never enable `dev` in production):
+
+```powershell
+Set-Location .\backend
+$env:SPRING_PROFILES_ACTIVE = "dev"
+.\mvnw.cmd spring-boot:run
+```
+
+With `SPRING_PROFILES_ACTIVE=dev`, Flyway loads the static sample catalog (`db/seed/R__seed_dev_sample_data.sql`) and `DevSampleScheduleRefresher` (`app.sample-seed.refresh-enabled=true`, `days-ahead=3`) idempotently inserts future `is_sample = TRUE` schedules using `Asia/Kolkata` service dates and UTC `DATETIME(3)` timestamps.
+
 Verify (confirmed passing locally on 2026-12-23):
 1. Flyway migrates `V1__init_baseline.sql` using `routevya_migrator` and creates `flyway_schema_history`.
 2. `http://localhost:8080/api/v1/health` returns HTTP `200` with `status: "UP"`, `database.status: "UP"`, and `database.product: "MySQL"`.

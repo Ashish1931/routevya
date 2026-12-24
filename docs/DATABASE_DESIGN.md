@@ -39,8 +39,9 @@ Key integrity guarantees enforced at MySQL 8.4 level:
   - Stored generated **`active_flag`** (`1` for `HELD`/`CONFIRMED`, `NULL` for `RELEASED`/`EXPIRED`) with `UNIQUE(schedule_id, seat_id, active_flag)` prevents duplicate active seat holds while keeping history.
   - Stored generated **`active_passenger_flag`** (`1` for `HELD`/`CONFIRMED`, `NULL` for `RELEASED`/`EXPIRED`) with `UNIQUE(passenger_id, active_passenger_flag)` prevents one passenger from holding multiple active seats simultaneously while preserving released/expired history and allowing seat reassignment.
 
-## Development-Only Sample Data (`db/seed/R__seed_dev_sample_data.sql`)
+## Development-Only Sample Data (`db/seed/R__seed_dev_sample_data.sql` + `DevSampleScheduleRefresher`)
 
-Loaded **only** when `SPRING_PROFILES_ACTIVE=dev` (`application-dev.yml`). Production uses `classpath:db/migration` only and never loads synthetic operators, routes, buses, or schedules. Uses MySQL 8.4 row-alias / derived-table syntax (zero deprecated `VALUES()`).
+- **Static catalog seed (`db/seed/R__seed_dev_sample_data.sql`):** Loaded **only** when `SPRING_PROFILES_ACTIVE=dev` (`application-dev.yml`). Production uses `classpath:db/migration` only and never loads synthetic operators, routes, buses, or schedules. Uses MySQL 8.4 row-alias / derived-table syntax (zero deprecated `VALUES()`). Because Flyway only re-runs repeatable migrations when their checksum changes (not on each new calendar day), the fixed `2026-12-28` schedules inside the SQL file serve as baseline verification records and are left untouched.
+- **Rolling future schedule refresh (`DevSampleScheduleRefresher`):** Double-gated by `@Profile("dev")` and `app.sample-seed.refresh-enabled=true` (defaults to `false` in `application.yml`, enabled only in `application-dev.yml`). On startup, uses the injected UTC `Clock` and `Asia/Kolkata` travel timezone to ensure future `is_sample = TRUE` schedules exist for the next `app.sample-seed.days-ahead` (default `3`) IST calendar days across all four seeded corridors (`PNQ→BOM`, `BOM→PNQ`, `PNQ→GOI`, `PNQ→BLR`). Idempotent (`existsByBus_IdAndDepartureAtUtc`), non-destructive (never deletes or modifies existing rows), and skips any inactive or non-sample catalog record.
 
 See [PHASE_3_DESIGN.md](PHASE_3_DESIGN.md) for the ER diagram and later booking-API design.

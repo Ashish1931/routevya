@@ -16,6 +16,8 @@ import org.springframework.data.repository.query.Param;
 public interface BusScheduleRepository extends JpaRepository<BusSchedule, Long> {
     List<BusSchedule> findByRoute_IdAndServiceDateAndStatus(Long routeId, LocalDate serviceDate, ScheduleStatus status);
 
+    boolean existsByBus_IdAndDepartureAtUtc(Long busId, Instant departureAtUtc);
+
     @Query(
             value = """
                     SELECT s FROM BusSchedule s

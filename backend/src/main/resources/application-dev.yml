@@ -1,7 +1,13 @@
-# Development-only overrides: loads synthetic sample data from db/seed.
+# Development-only overrides: loads synthetic sample data from db/seed and refreshes
+# rolling future sample schedules on startup using Asia/Kolkata service dates.
 # Production MUST NOT activate the `dev` profile.
 spring:
   flyway:
     locations:
       - classpath:db/migration
       - classpath:db/seed
+
+app:
+  sample-seed:
+    refresh-enabled: true
+    days-ahead: 3

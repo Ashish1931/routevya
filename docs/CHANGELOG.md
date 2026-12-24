@@ -2,6 +2,18 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.4.1-alpha] - 2026-12-24 — Development Sample Data Refresh
+
+### Added
+- `DevSampleScheduleRefresher` (`@Profile("dev")` + `@ConditionalOnProperty("app.sample-seed.refresh-enabled=true")`): idempotently ensures future `is_sample = TRUE` schedules exist across `PNQ→BOM`, `BOM→PNQ`, `PNQ→GOI`, and `PNQ→BLR` for the next `app.sample-seed.days-ahead` (default `3`) `Asia/Kolkata` calendar days using the injected UTC `Clock`.
+- `BusScheduleRepository.existsByBus_IdAndDepartureAtUtc` for non-destructive idempotency checks backed by `uk_schedules_bus_departure`.
+- `DevSampleScheduleRefresherTest` (IST/UTC midnight boundary, idempotency, non-sample/inactive guard, `BusSearchService` discovery, non-`dev` exclusion) and MySQL 8.4 test in `MySqlSchemaIntegrationTest`.
+
+### Changed
+- Kept `db/seed/R__seed_dev_sample_data.sql` unchanged as the static sample catalog seed (Flyway repeatable migrations only re-run on checksum changes, not daily).
+- Added default `app.sample-seed.refresh-enabled: false` in `application.yml` and enabled it strictly in `application-dev.yml`.
+- Updated `docs/DATABASE_DESIGN.md` and `docs/DEVELOPMENT_SETUP.md`.
+
 ## [0.4.0-alpha] - 2026-12-24 — Phase 3B Bus Search & Discovery APIs
 
 ### Added
