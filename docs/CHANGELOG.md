@@ -2,6 +2,20 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.7.0-alpha] - 2026-12-24 — Phase 3E Booking Draft Retrieval
+
+### Added
+- Read-only `GET /api/v1/bookings/current` (`BookingController`, `BookingRetrievalService`) accepting the opaque 256-bit CSPRNG token solely via the `X-Booking-Token` request header (`Cache-Control: no-store`, never echoed in response or logs).
+- Token validation & constant-time hash verification (`BookingTokenService.isValidAccessTokenFormat`, `hashesEqual` via `MessageDigest.isEqual`).
+- Eager read queries (`BookingRepository.findDetailedByAccessTokenHash` with `@EntityGraph`, `BookingSeatRepository.findDetailedByBookingId` with `JOIN FETCH`) — 2 constant queries, zero N+1, zero `LazyInitializationException`.
+- Sanitized DTOs (`BookingDraftDetailsResponse`, `BookingDraftDetailsSeatDto`) and `PiiMasker` (masked email/phone, zero internal DB IDs, zero token/hash exposure).
+- `GoneException` (`410 Gone`, `BOOKING_DRAFT_EXPIRED`), optional `code` on `ResourceNotFoundException`, and `MissingRequestHeaderException` handling (`400 MISSING_BOOKING_TOKEN`) in `GlobalExceptionHandler`.
+- `PiiMaskerTest`, expanded `BookingTokenServiceTest`, `BookingRetrievalApiIntegrationTest` (H2 + fixed UTC `Clock`), and real MySQL 8.4 retrieval test in `MySqlSchemaIntegrationTest`.
+
+### Changed
+- Zero database migrations (`V1`, `V2`, and `R__seed_dev_sample_data.sql` unchanged) and zero Phase 3D write-path changes.
+- Updated `README.md`, `docs/API_DOCUMENTATION.md`, `docs/PHASE_3_DESIGN.md`, and `docs/TESTING.md`.
+
 ## [0.6.0-alpha] - 2026-12-24 — Phase 3D Booking Draft Creation & 15-Minute Seat Holds
 
 ### Fixed (PR #5 Review)

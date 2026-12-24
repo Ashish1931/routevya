@@ -1,6 +1,6 @@
 # Phase 3 Technical Design — Schema, APIs, Seat Safety & Testing
 
-> **Status:** Partially Implemented — **Phase 3A** (database schema, entities, repositories, dev seed, MySQL 8.4 CI) is merged into `development` (`8942c53`). **Phase 3B** (bus search & discovery REST APIs) is merged into `development` (`9d090f0`). **Phase 3C** (sample data refresh & read-only seat map API) is merged into `development` (`163e673`). **Phase 3D** (`POST /api/v1/bookings/drafts`, 15-minute `HELD` seat holds, stale-allocation reconciliation for `HELD` & `CONFIRMED` on `EXPIRED`/`CANCELLED` bookings, lock-first `PESSIMISTIC_WRITE` schedule locking, bounded 3-attempt identifier collision retry via `REQUIRES_NEW`, and `X-Booking-Token` header-only CSPRNG delivery) is implemented on `feature/phase-3d-booking-draft-seat-holds`. **Deferred (not implemented yet):** draft retrieval (`GET /api/v1/bookings/current`), final confirmation, payments, cancellation workflows, frontend booking integration, and Agentic Web integration.
+> **Status:** Partially Implemented — **Phase 3A** (`8942c53`), **Phase 3B** (`9d090f0`), **Phase 3C** (`163e673`), and **Phase 3D** (`85e1683`) are merged into `development`. **Phase 3E** (`GET /api/v1/bookings/current`, read-only retrieval via `X-Booking-Token`, constant-time SHA-256 verification, masked PII, zero internal DB IDs, `Cache-Control: no-store`, `410 BOOKING_DRAFT_EXPIRED`) is implemented on `feature/phase-3e-booking-draft-retrieval`. **Deferred (not implemented yet):** final confirmation, payments, cancellation workflows, seat-hold renewal, scheduled expiry jobs, frontend booking integration, and Agentic Web integration.
 
 ## Confirmed Decisions
 
@@ -304,24 +304,36 @@ Response headers:
 }
 ```
 
-### Example Response: `GET /api/v1/bookings/current` (Masked PII)
+### Example Response: `GET /api/v1/bookings/current` (Implemented in Phase 3E — Masked PII, No Internal IDs)
 
 ```json
 {
   "displayCode": "RV-D-8F3K2P",
   "status": "DRAFT",
   "dataMode": "SAMPLE",
-  "scheduleId": 101,
+  "isSample": true,
+  "serviceDate": "2027-01-10",
   "displayTimezone": "Asia/Kolkata",
-  "contactEmailMasked": "t***@example.com",
-  "contactPhoneMasked": "******0000",
-  "totalAmountInr": 650.00,
-  "createdAt": "2026-12-24T09:00:00Z",
-  "expiresAt": "2026-12-24T09:15:00Z",
+  "departureAtUtc": "2027-01-10T01:30:00Z",
+  "arrivalAtUtc": "2027-01-10T05:00:00Z",
+  "createdAtUtc": "2027-01-05T19:00:00Z",
+  "expiresAtUtc": "2027-01-05T19:15:00Z",
+  "holdDurationSeconds": 900,
+  "totalAmountInr": 699.00,
+  "contactEmailMasked": "a***@example.com",
+  "contactPhoneMasked": "******3210",
   "seats": [
-    { "seatId": 12, "seatCode": "L4", "passengerName": "Asha Kulkarni", "fareInr": 650.00 }
+    {
+      "seatCode": "L1",
+      "deck": "LOWER",
+      "seatType": "SLEEPER",
+      "allocationStatus": "HELD",
+      "passengerName": "Asha Kulkarni",
+      "fareInr": 699.00
+    }
   ],
-  "confirmationRequired": true
+  "confirmationRequired": true,
+  "note": "Booking draft only. Not confirmed and no payment processed."
 }
 ```
 
