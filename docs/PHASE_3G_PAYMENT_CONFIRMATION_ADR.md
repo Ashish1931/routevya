@@ -236,7 +236,8 @@ flowchart LR
 3. Verify cryptographic signature using the provider webhook secret and **constant-time comparison** (`MessageDigest.isEqual`).
 4. Enforce **replay window** on signed timestamp (e.g., reject timestamps older than `±5 minutes` where the provider includes a timestamp header).
 5. On invalid/missing signature: return `401 Unauthorized` (or `400 Bad Request` per provider convention) with generic body and bounded periodic `WARN` logging (reusing Phase 3F's log-amplification protection). Do **not** touch booking or payment tables.
-6. Persist `(provider, provider_event_id)` into `payment_events` (`UNIQUE`) **before** performing business side effects; duplicate deliveries commit as no-op `200 OK` so providers stop retrying.
+6. **Event receipt (separate short transaction):** In an independent `REQUIRES_NEW` event-receipt transaction (distinct from Stage A and Stage B below), insert `(provider, provider_event_id)` into `payment_events` (`UNIQUE`) with `processing_status = 'RECEIVED'`, `event_type`, `payload_sha256` (digest only — **no** raw webhook body or sensitive PII stored), optional nullable `payment_id` (only if already resolved safely without reading/mutating booking or seat records — prefer leaving `payment_id = NULL` until Stage B!), and `received_at_utc`. **Do NOT read or mutate `bookings`, `payments`, or `booking_seats` inside this event-receipt transaction.** Commit and close it completely before entering confirmation processing.
+7. **Duplicate receipt handling:** If inserting `(provider, provider_event_id)` hits the unique constraint, read the existing `payment_events` row in that short lookup and follow the deterministic recovery rules in Section 11 (`PROCESSED`/`IGNORED` → idempotent `200 OK` no-op; `RECEIVED` → resume Stage A → Stage B rather than assuming completion).
 
 ---
 
@@ -246,10 +247,11 @@ flowchart LR
 | --- | --- |
 | Customer clicks Pay twice | Require `Idempotency-Key` header on payment initiation + `UNIQUE(booking_id, idempotency_key)` + stored `request_fingerprint CHAR(64)` (SHA-256 of canonical request fields) + `UNIQUE(booking_id, active_attempt_flag)`. Matching fingerprint replays the existing `INITIATED`/`PENDING` session; **different** fingerprint for the same `(booking_id, idempotency_key)` returns deterministic `409 Conflict` (`IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST`) |
 | Frontend retries after network timeout | Same `Idempotency-Key` + matching `request_fingerprint` returns the existing `INITIATED`/`PENDING` session and reuses the same `payment_ref` instead of creating a duplicate provider order |
-| Provider retries same webhook | `UNIQUE(provider, provider_event_id)` in `payment_events` returns `200 OK` no-op on duplicates |
+| Provider retries same webhook | `UNIQUE(provider, provider_event_id)` in `payment_events`: existing `PROCESSED` or `IGNORED` returns idempotent `200 OK` no-op; existing `RECEIVED` is **not** assumed complete and safely resumes Stage A → Stage B |
+| Interrupted processing leaves event in `RECEIVED` | Recovered deterministically without storing raw webhook payloads via: (1) **provider webhook retry** hitting the existing `RECEIVED` row and resuming Stage A → Stage B, or (2) **scheduled reconciliation sweep** (no broker/Redis/Kafka) querying aged `RECEIVED` rows via `adapter.fetchPaymentStatus(...)` using the persisted stable `payment_ref` / `provider_order_id` and routing verified state through Stage A → Stage B |
 | Webhooks arrive out of order (e.g., `CAPTURED` before `PENDING`, or `FAILED` after `CAPTURED`) | Explicit monotonic transition table: terminal/stronger states (`CAPTURED`, `REFUND_PENDING`, `REFUNDED`) are never downgraded by stale `PENDING`/`FAILED`/`CANCELLED` events; log ignored stale transition at aggregate/debug level |
 | App restart or network timeout during provider order call | Persist `payments` row in `INITIATED` with unique stable **`payment_ref`** **before** calling the external provider. Always send **`payment_ref`** as the merchant/idempotency reference on provider-order creation, retries, and post-restart reconciliation queries so duplicate provider payment orders are prevented |
-| Two workers process same provider event concurrently | `UNIQUE(provider, provider_event_id)` plus Stage B `REQUIRES_NEW` transaction locking `bus_schedules` FIRST ensures exactly one confirmation wins; second sees already-`CONFIRMED` or duplicate event |
+| Two workers process same provider event concurrently | `UNIQUE(provider, provider_event_id)` deduplicates receipt; both workers serialize on `bus_schedules` FIRST in Stage B `REQUIRES_NEW` and **recheck `payment_events.processing_status` after acquiring the lock**. The winner processes and marks `PROCESSED`; the loser sees `PROCESSED`/`IGNORED` and returns an idempotent no-op without repeating effects |
 | Payment success arrives after draft expiry | Covered explicitly in Section 12 — records real `CAPTURED` fact, **never** confirms lost seats, and routes to `REFUND_PENDING` (`CAPTURED_AFTER_HOLD_EXPIRY`) |
 
 **Transactional Outbox Evaluation:**
@@ -282,9 +284,15 @@ flowchart LR
   4. **Never** overwrite or discard a previously verified `CAPTURED`, `REFUND_PENDING`, or `REFUNDED` payment row.
 - **Deadlock freedom:** Draft creation, expiry sweep, and confirmation all lock `bus_schedules` FIRST (ascending ID order), and webhook/provider calls never run inside DB locks.
 
-### Exact Two-Stage Transaction & Locking Sequence for Confirmation
+### Exact Three-Transaction Sequence (Event Receipt + Two-Stage Confirmation)
 
-To strictly preserve Routevya's **lock-first invariant** under MySQL 8.4 InnoDB `REPEATABLE READ` (where an earlier ordinary `SELECT` inside the same transaction establishes a consistent-read snapshot before the row lock is acquired), confirmation MUST be split across **two separate Spring transaction boundaries** (separate Spring beans — **never** self-invocation of a `@Transactional` method). External provider HTTP calls must already be finished before Stage B begins.
+To strictly preserve Routevya's **lock-first invariant** under MySQL 8.4 InnoDB `REPEATABLE READ` (where an earlier ordinary `SELECT` inside the same transaction establishes a consistent-read snapshot before the row lock is acquired), webhook handling MUST be split across **three separate Spring transaction boundaries** (separate Spring beans — **never** self-invocation of a `@Transactional` method). External provider HTTP calls must never execute while holding DB locks.
+
+#### Event Receipt — Persist `payment_events` (`REQUIRES_NEW`, separate bean)
+- Runs **after** raw-body HMAC signature and timestamp replay verification succeed.
+- Inserts `(provider, provider_event_id)` with `processing_status = 'RECEIVED'`, `event_type`, `payload_sha256` (no raw webhook body or sensitive PII), and `received_at_utc`.
+- Does **not** read or mutate `bookings`, `payments`, or `booking_seats`.
+- **Commits and closes completely** before Stage A begins. If the event already exists as `PROCESSED` or `IGNORED`, return idempotent `200 OK` immediately. If it already exists as `RECEIVED`, proceed to Stage A → Stage B to resume processing.
 
 #### Stage A — Resolve immutable `schedule_id` (separate short read-only transaction)
 - Run in a separate `@Transactional(readOnly = true)` lookup bean.
@@ -292,31 +300,32 @@ To strictly preserve Routevya's **lock-first invariant** under MySQL 8.4 InnoDB 
 - **Complete and close** this transaction completely before entering Stage B — retain **no** open transaction or snapshot.
 
 #### Stage B — Execute `BookingConfirmationService` (`@Transactional(propagation = Propagation.REQUIRES_NEW)`)
-1. Begin with **zero** prior ordinary database reads in this transaction.
+1. Begin with **zero** prior ordinary database reads in this transaction (neither event receipt nor Stage A shares a transaction or snapshot with Stage B).
 2. **Acquire `bus_schedules` row lock FIRST** via `findByIdForUpdate(scheduleId)` (`PESSIMISTIC_WRITE`, `5000ms` timeout).
-3. **After** acquiring the lock, reload the `payments` row, `bookings` row, and all `booking_seats` rows fresh.
-4. **Revalidate relationships:** Confirm `booking.schedule_id == scheduleId` and `payment.booking_id == booking.id` (guard against any inconsistent lookup result).
-5. **Verify payment record:** `amount_paise == booking.total_amount_inr * 100`, `currency == 'INR'`, provider identifiers match, and payment is not already `REFUND_PENDING`/`REFUNDED`.
-6. **Record verified capture:** Persist the real `CAPTURED` fact and `captured_at_utc` timestamp (even if the local payment attempt was previously marked `CANCELLED` or `FAILED` by expiry or timeout — never discard verified money movement).
-7. **Idempotency short-circuit:** If `booking.status == CONFIRMED` and linked to this exact `payment_id`, mark `payment_events` `PROCESSED` and return success (no-op).
-8. **Eligibility gate (strict atomic check):**
+3. **After** acquiring the lock, reload the `payment_events` row, `payments` row, `bookings` row, and all `booking_seats` rows fresh.
+4. **Recheck event status under lock:** If `payment_events.processing_status` is already `PROCESSED` or `IGNORED` (e.g., completed by a concurrent worker), return idempotent no-op immediately without repeating any business effect.
+5. **Revalidate relationships:** Confirm `booking.schedule_id == scheduleId` and `payment.booking_id == booking.id` (guard against any inconsistent lookup result).
+6. **Verify payment record:** `amount_paise == booking.total_amount_inr * 100`, `currency == 'INR'`, provider identifiers match, and payment is not already `REFUND_PENDING`/`REFUNDED`.
+7. **Record verified capture:** Persist the real `CAPTURED` fact and `captured_at_utc` timestamp (even if the local payment attempt was previously marked `CANCELLED` or `FAILED` by expiry or timeout — never discard verified money movement). Link `payment_events.payment_id = payment.id`.
+8. **Idempotency short-circuit:** If `booking.status == CONFIRMED` and linked to this exact `payment_id`, mark `payment_events` `PROCESSED` (`processed_at_utc = nowUtc`) and return success (no-op).
+9. **Eligibility gate (strict atomic check):**
    - `booking.status == DRAFT`
    - `booking.expiresAtUtc.isAfter(nowUtc)`
    - `schedule.status == SCHEDULED` and `schedule.departureAtUtc.isAfter(nowUtc)`
    - Every seat row for this booking still has `allocationStatus == HELD` (and matches booking seat count).
-9. **Outcome A — Eligible:**
-   - Update `booking.status = CONFIRMED`.
-   - Update every `booking_seats.allocationStatus = CONFIRMED` (`active_flag` remains `1`).
-   - Flush and mark `payment_events` `PROCESSED`.
-   - Commit!
-10. **Outcome B — Not Eligible (late capture after expiry, cancelled booking, cancelled schedule, or seat lost):**
+10. **Outcome A — Eligible:**
+    - Update `booking.status = CONFIRMED`.
+    - Update every `booking_seats.allocationStatus = CONFIRMED` (`active_flag` remains `1`).
+    - Flush and mark `payment_events` `PROCESSED` (`processed_at_utc = nowUtc`) atomically in the same transaction.
+    - Commit!
+11. **Outcome B — Not Eligible (late capture after expiry, cancelled booking, cancelled schedule, or seat lost):**
     - Do **NOT** modify `booking.status` (remains `EXPIRED`/`CANCELLED`) or touch Customer B's `booking_seats`!
     - Transition `payment.status = REFUND_PENDING` (recording a **captured-payment refund obligation**, not an uncaptured payment) with:
       - `failure_reason = 'CAPTURED_AFTER_HOLD_EXPIRY'` (when hold expired or seat was released/rebooked), or
       - `failure_reason = 'CAPTURED_BOOKING_INELIGIBLE'` (when booking/schedule is cancelled or otherwise ineligible).
     - Preserve provider transaction reference (`provider_payment_id`), `captured_at_utc`, and full audit history.
-    - Flush and mark `payment_events` `PROCESSED` (for automatic refund or manual ops review per owner Decision #4).
-    - Commit! *(Because both Outcome A and Outcome B commit `CAPTURED` / `REFUND_PENDING`, verified customer payments are never rolled back or lost!)*
+    - Flush and mark `payment_events` `PROCESSED` (`processed_at_utc = nowUtc`) atomically in the same transaction (for automatic refund or manual ops review per owner Decision #4).
+    - Commit! *(Because both Outcome A and Outcome B commit `CAPTURED` / `REFUND_PENDING` together with `payment_events.processing_status = 'PROCESSED'`, verified customer payments are never rolled back or lost!)*
 
 *Storage-engine backstop:* Existing `UNIQUE(schedule_id, seat_id, active_flag)` and `UNIQUE(passenger_id, active_passenger_flag)` remain completely intact and unchanged.
 
@@ -415,7 +424,13 @@ Preserve `V1__init_baseline.sql` and `V2__create_booking_schema.sql` **completel
   - Duplicate `(provider, provider_event_id)` webhook rejection and idempotency-key fingerprint mismatch (`409 IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST`).
   - **Payment-vs-expiry race test (2 threads):** B1 has `PENDING` payment → expiry sweep atomically cancels `PENDING` payment (`CANCELLED`), expires B1 (`EXPIRED`), and clears seat `active_flag` → B2 holds seat → late `CAPTURED` webhook for B1 arrives → assert B1 stays `EXPIRED`, B2 retains `active_flag = 1`, B1 payment records `CAPTURED` facts + `captured_at_utc` and transitions to `REFUND_PENDING` with `failure_reason = 'CAPTURED_AFTER_HOLD_EXPIRY'`.
   - **Expiry sweep protects captured payments:** Verify sweep never cancels or overwrites `CAPTURED`, `REFUND_PENDING`, or `REFUNDED` payment rows.
-  - **Concurrent webhook + expiry sweep test:** Verify zero deadlocks with two-stage lock-first `bus_schedules` ordering.
+  - **Event-receipt & recovery tests (proposed — not implemented):**
+    - Verify the event-receipt transaction commits `payment_events` (`RECEIVED`) **before** confirmation processing begins (and even if Stage B throws/rolls back).
+    - Verify Stage B's **first** database operation is the `bus_schedules` `FOR UPDATE` row lock (zero prior ordinary reads inside Stage B).
+    - Verify a duplicate `PROCESSED` (or `IGNORED`) event returns idempotent `200 OK` and repeats zero business effects.
+    - Verify an existing `RECEIVED` event left behind by an interrupted attempt is retried/resumed cleanly to `PROCESSED` (both via provider webhook retry and via reconciliation using `payment_ref` / `provider_order_id` without raw payload storage).
+    - Verify concurrent workers handling the same event serialize on the schedule lock, recheck `payment_events.processing_status`, and never double-confirm a booking or violate seat-allocation constraints.
+  - **Concurrent webhook + expiry sweep test:** Verify zero deadlocks with the three-transaction event-receipt + two-stage lock-first `bus_schedules` ordering.
 
 ---
 
