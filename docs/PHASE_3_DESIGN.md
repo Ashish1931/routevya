@@ -1,6 +1,6 @@
 # Phase 3 Technical Design — Schema, APIs, Seat Safety & Testing
 
-> **Status:** Design Refined — **No Phase 3 Implementation Code Written Yet.** Awaiting final go-ahead before creating Phase 3 migrations, entities, or endpoints.
+> **Status:** Partially Implemented — **Phase 3A** (database schema, entities, repositories, dev seed, MySQL 8.4 CI) is merged into `development` (`8942c53`). **Phase 3B** (bus search & discovery REST APIs) is implemented on `feature/phase-3b-bus-search-api`. **Phases 3C–3E** (seat maps, booking drafts, opaque token services, frontend integration) are **not implemented yet**.
 
 ## Confirmed Decisions
 
