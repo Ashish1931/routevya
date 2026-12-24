@@ -273,15 +273,15 @@ public class BookingDraftService {
             entityManager.flush();
         }
 
-        List<BookingSeat> staleHeld = bookingSeatRepository.findStaleHeldAllocationsForSchedule(scheduleId);
-        for (BookingSeat allocation : staleHeld) {
+        List<BookingSeat> staleActive = bookingSeatRepository.findStaleActiveAllocationsForSchedule(scheduleId);
+        for (BookingSeat allocation : staleActive) {
             if (allocation.getBooking().getStatus() == BookingStatus.CANCELLED) {
                 allocation.setAllocationStatus(SeatAllocationStatus.RELEASED);
             } else {
                 allocation.setAllocationStatus(SeatAllocationStatus.EXPIRED);
             }
         }
-        if (!staleHeld.isEmpty()) {
+        if (!staleActive.isEmpty()) {
             entityManager.flush();
         }
     }
