@@ -3,15 +3,24 @@ package com.busbooking.config;
 import java.util.List;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 @Configuration
 public class CorsConfig implements WebMvcConfigurer {
 
     private final AppProperties appProperties;
+    private final BookingNoStoreInterceptor bookingNoStoreInterceptor;
 
-    public CorsConfig(AppProperties appProperties) {
+    public CorsConfig(AppProperties appProperties, BookingNoStoreInterceptor bookingNoStoreInterceptor) {
         this.appProperties = appProperties;
+        this.bookingNoStoreInterceptor = bookingNoStoreInterceptor;
+    }
+
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(bookingNoStoreInterceptor)
+                .addPathPatterns("/api/v1/bookings/current");
     }
 
     @Override
