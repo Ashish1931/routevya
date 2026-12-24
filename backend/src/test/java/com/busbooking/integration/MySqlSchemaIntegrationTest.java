@@ -566,8 +566,9 @@ class MySqlSchemaIntegrationTest {
         Set<Long> beforeIds = scheduleRepository.findAll().stream()
                 .map(BusSchedule::getId)
                 .collect(Collectors.toSet());
-        List<Long> createdIds = new ArrayList<>();
-        Long blrId = cityRepository.findByCode("BLR").orElseThrow().getId();
+        City blr = cityRepository.findByCode("BLR").orElseThrow();
+        Long blrId = blr.getId();
+        boolean originalBlrActive = blr.isActive();
 
         try {
             jdbcTemplate.update("UPDATE cities SET is_active = FALSE WHERE id = ?", blrId);
@@ -583,16 +584,22 @@ class MySqlSchemaIntegrationTest {
             List<BusSchedule> created = scheduleRepository.findAll().stream()
                     .filter(s -> !beforeIds.contains(s.getId()))
                     .toList();
-            created.forEach(s -> createdIds.add(s.getId()));
             assertThat(created).hasSize(4);
             assertThat(created).noneMatch(s -> s.getBaseFareInr().compareTo(new BigDecimal("1399.00")) == 0);
         } finally {
-            if (!createdIds.isEmpty()) {
-                scheduleRepository.deleteAllById(createdIds);
-                scheduleRepository.flush();
+            try {
+                List<Long> createdIds = scheduleRepository.findAll().stream()
+                        .map(BusSchedule::getId)
+                        .filter(id -> !beforeIds.contains(id))
+                        .toList();
+                if (!createdIds.isEmpty()) {
+                    scheduleRepository.deleteAllById(createdIds);
+                    scheduleRepository.flush();
+                }
+            } finally {
+                jdbcTemplate.update("UPDATE cities SET is_active = ? WHERE id = ?", originalBlrActive, blrId);
+                entityManager.clear();
             }
-            jdbcTemplate.update("UPDATE cities SET is_active = TRUE WHERE id = ?", blrId);
-            entityManager.clear();
         }
     }
 
