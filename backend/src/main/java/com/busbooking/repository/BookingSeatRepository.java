@@ -36,4 +36,25 @@ public interface BookingSeatRepository extends JpaRepository<BookingSeat, Long> 
             @Param("scheduleId") Long scheduleId,
             @Param("busId") Long busId
     );
+
+    /**
+     * Loads stale active allocations ({@code HELD} or {@code CONFIRMED}) whose parent booking
+     * is already {@code EXPIRED} or {@code CANCELLED}, so Phase 3D transitions them to terminal
+     * statuses ({@code EXPIRED} or {@code RELEASED}) and releases MySQL's generated
+     * {@code active_flag} / {@code active_passenger_flag} before inserting new holds.
+     */
+    @Query("""
+            SELECT bs FROM BookingSeat bs
+            JOIN FETCH bs.booking b
+            WHERE bs.schedule.id = :scheduleId
+              AND bs.allocationStatus IN (
+                  com.busbooking.entity.enums.SeatAllocationStatus.HELD,
+                  com.busbooking.entity.enums.SeatAllocationStatus.CONFIRMED
+              )
+              AND b.status IN (
+                  com.busbooking.entity.enums.BookingStatus.EXPIRED,
+                  com.busbooking.entity.enums.BookingStatus.CANCELLED
+              )
+            """)
+    List<BookingSeat> findStaleActiveAllocationsForSchedule(@Param("scheduleId") Long scheduleId);
 }

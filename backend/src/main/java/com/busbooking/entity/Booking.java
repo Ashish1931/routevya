@@ -12,11 +12,18 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import java.math.BigDecimal;
 import java.time.Instant;
 
 @Entity
-@Table(name = "bookings")
+@Table(
+        name = "bookings",
+        uniqueConstraints = {
+                @UniqueConstraint(name = "uk_bookings_display_code", columnNames = "display_code"),
+                @UniqueConstraint(name = "uk_bookings_access_token_hash", columnNames = "access_token_hash")
+        }
+)
 public class Booking {
 
     @Id
@@ -24,11 +31,11 @@ public class Booking {
     private Long id;
 
     /** Short human-readable support label only; NOT an access credential. */
-    @Column(name = "display_code", nullable = false, unique = true, length = 24)
+    @Column(name = "display_code", nullable = false, length = 24)
     private String displayCode;
 
     /** SHA-256 hex digest of a 256-bit CSPRNG opaque access token (never plaintext). */
-    @Column(name = "access_token_hash", nullable = false, unique = true, columnDefinition = "CHAR(64)")
+    @Column(name = "access_token_hash", nullable = false, columnDefinition = "CHAR(64)")
     private String accessTokenHash;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)

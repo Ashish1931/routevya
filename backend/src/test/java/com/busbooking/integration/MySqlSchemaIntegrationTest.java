@@ -4,6 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.busbooking.BusBookingApplication;
+import com.busbooking.config.AppProperties;
+import com.busbooking.config.TimeConfig;
+import com.busbooking.dto.CreateBookingDraftRequest;
+import com.busbooking.dto.PassengerSeatRequest;
 import com.busbooking.dto.SeatAvailabilityStatus;
 import com.busbooking.dto.SeatMapItemDto;
 import com.busbooking.dto.SeatMapResponse;
@@ -23,6 +27,7 @@ import com.busbooking.entity.enums.ScheduleStatus;
 import com.busbooking.entity.enums.SeatAllocationStatus;
 import com.busbooking.entity.enums.SeatDeck;
 import com.busbooking.entity.enums.SeatType;
+import com.busbooking.exception.ConflictException;
 import com.busbooking.repository.BookingPassengerRepository;
 import com.busbooking.repository.BookingRepository;
 import com.busbooking.repository.BookingSeatRepository;
@@ -32,6 +37,9 @@ import com.busbooking.repository.BusRouteRepository;
 import com.busbooking.repository.BusScheduleRepository;
 import com.busbooking.repository.CityRepository;
 import com.busbooking.repository.SeatRepository;
+import com.busbooking.service.BookingDraftAttemptService;
+import com.busbooking.service.BookingDraftService;
+import com.busbooking.service.BookingTokenService;
 import com.busbooking.service.DevSampleScheduleRefresher;
 import com.busbooking.service.SeatAvailabilityService;
 import jakarta.persistence.EntityManager;
@@ -39,6 +47,7 @@ import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -47,6 +56,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -55,6 +70,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -62,6 +78,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Real MySQL 8.4 integration tests verifying:
@@ -139,6 +157,10 @@ class MySqlSchemaIntegrationTest {
     @Autowired private BookingRepository bookingRepository;
     @Autowired private BookingPassengerRepository passengerRepository;
     @Autowired private BookingSeatRepository bookingSeatRepository;
+    @Autowired private BookingDraftService bookingDraftService;
+    @Autowired private BookingTokenService bookingTokenService;
+    @Autowired private AppProperties appProperties;
+    @Autowired private PlatformTransactionManager transactionManager;
 
     @Test
     void schemaContainsAllNineTablesAndSeedIsMarkedSample() {
@@ -720,6 +742,217 @@ class MySqlSchemaIntegrationTest {
                 scheduleRepository.deleteById(schedule.getId());
                 scheduleRepository.flush();
             }
+        }
+    }
+
+    @Test
+    void bookingDraftPersistsReconcilesStaleHoldsAndPreservesConfirmedOnMySql84() {
+        Instant fixedNow = Instant.parse("2027-01-20T10:00:00Z");
+        Clock fixedClock = Clock.fixed(fixedNow, ZoneOffset.UTC);
+
+        BusRoute route = routeRepository.findByOriginCity_CodeAndDestinationCity_Code("PNQ", "BOM").orElseThrow();
+        Bus bus = busRepository.findByRegistrationCode("SAMPLE-BUS-001").orElseThrow();
+        Seat l1 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L1").orElseThrow();
+        Seat l2 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L2").orElseThrow();
+        Seat l3 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L3").orElseThrow();
+        Seat l4 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L4").orElseThrow();
+
+        BusSchedule schedule = null;
+        Set<Long> beforeBookingIds = bookingRepository.findAll().stream().map(Booking::getId).collect(Collectors.toSet());
+
+        try {
+            schedule = scheduleRepository.saveAndFlush(new BusSchedule(
+                    route, bus, LocalDate.of(2027, 3, 10),
+                    Instant.parse("2027-03-10T01:30:00Z"),
+                    Instant.parse("2027-03-10T05:00:00Z"),
+                    new BigDecimal("699.00"), ScheduleStatus.SCHEDULED, true
+            ));
+            final Long scheduleId = schedule.getId();
+
+            Booking bExp = bookingRepository.saveAndFlush(new Booking(
+                    "RV-3D-EXP", "a".repeat(64), schedule, BookingStatus.DRAFT,
+                    "e@example.com", "+910000000301", new BigDecimal("699.00"),
+                    fixedNow.minus(15, ChronoUnit.MINUTES), fixedNow, true
+            ));
+            Booking bCanc = bookingRepository.saveAndFlush(new Booking(
+                    "RV-3D-CAN", "b".repeat(64), schedule, BookingStatus.CANCELLED,
+                    "c@example.com", "+910000000302", new BigDecimal("699.00"),
+                    fixedNow.minus(10, ChronoUnit.MINUTES), fixedNow.plus(5, ChronoUnit.MINUTES), true
+            ));
+            Booking bConf = bookingRepository.saveAndFlush(new Booking(
+                    "RV-3D-CNF", "c".repeat(64), schedule, BookingStatus.CONFIRMED,
+                    "f@example.com", "+910000000303", new BigDecimal("699.00"),
+                    fixedNow.minus(2, ChronoUnit.HOURS), fixedNow.minus(1, ChronoUnit.HOURS), true
+            ));
+
+            BookingPassenger pExp = passengerRepository.saveAndFlush(new BookingPassenger(bExp, "Old Exp", 25, PassengerGender.MALE));
+            BookingPassenger pCanc = passengerRepository.saveAndFlush(new BookingPassenger(bCanc, "Old Canc", 26, PassengerGender.FEMALE));
+            BookingPassenger pCancConf = passengerRepository.saveAndFlush(new BookingPassenger(bCanc, "Old Canc Conf", 27, PassengerGender.MALE));
+            BookingPassenger pConf = passengerRepository.saveAndFlush(new BookingPassenger(bConf, "Valid Conf", 30, PassengerGender.OTHER));
+
+            BookingSeat bsExp = bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(bExp, schedule, bus, l1, pExp, new BigDecimal("699.00"), SeatAllocationStatus.HELD));
+            BookingSeat bsCanc = bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(bCanc, schedule, bus, l2, pCanc, new BigDecimal("699.00"), SeatAllocationStatus.HELD));
+            BookingSeat bsCancConf = bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(bCanc, schedule, bus, l4, pCancConf, new BigDecimal("699.00"), SeatAllocationStatus.CONFIRMED));
+            BookingSeat bsConf = bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(bConf, schedule, bus, l3, pConf, new BigDecimal("699.00"), SeatAllocationStatus.CONFIRMED));
+
+            SeatAvailabilityService seatService =
+                    new SeatAvailabilityService(scheduleRepository, seatRepository, bookingSeatRepository, fixedClock);
+            // Seat map considers CANCELLED+CONFIRMED seat L4 AVAILABLE prior to reconciliation
+            SeatMapResponse beforeMap = seatService.getSeatMap(scheduleId);
+            assertThat(beforeMap.availableSeats()).isEqualTo(7);
+            assertThat(beforeMap.bookedSeats()).isEqualTo(1);
+
+            BookingDraftAttemptService fixedAttemptService = new BookingDraftAttemptService(
+                    scheduleRepository, seatRepository, bookingRepository, passengerRepository,
+                    bookingSeatRepository, bookingTokenService, entityManager, appProperties,
+                    fixedClock, Duration.ofMinutes(15)
+            );
+            TransactionTemplate txTemplate = new TransactionTemplate(transactionManager);
+
+            // Reconcile expired L1, cancelled+HELD L2, and cancelled+CONFIRMED L4 in one atomic transaction
+            BookingDraftService.DraftCreationResult created = txTemplate.execute(status ->
+                    fixedAttemptService.createDraftAttempt(new CreateBookingDraftRequest(
+                            scheduleId, "new@example.com", "+919111111111",
+                            List.of(
+                                    new PassengerSeatRequest(l1.getId(), "New One", 28, PassengerGender.FEMALE),
+                                    new PassengerSeatRequest(l2.getId(), "New Two", 31, PassengerGender.MALE),
+                                    new PassengerSeatRequest(l4.getId(), "New Three", 29, PassengerGender.FEMALE)
+                            )
+                    ))
+            );
+            assertThat(created).isNotNull();
+            assertThat(created.plaintextToken()).hasSize(43);
+            assertThat(created.response().status()).isEqualTo(BookingStatus.DRAFT);
+            assertThat(created.response().expiresAtUtc()).isEqualTo(fixedNow.plus(15, ChronoUnit.MINUTES));
+            assertThat(created.response().totalAmountInr()).isEqualByComparingTo("2097.00");
+
+            String expectedHash = bookingTokenService.sha256Hex(created.plaintextToken());
+            Booking persisted = bookingRepository.findByAccessTokenHash(expectedHash).orElseThrow();
+            assertThat(persisted.getAccessTokenHash()).isEqualTo(expectedHash).isNotEqualTo(created.plaintextToken());
+
+            // Verify raw MySQL active_flag flipped to NULL on ALL reconciled rows (including CANCELLED+CONFIRMED), stayed 1 on CONFIRMED
+            entityManager.clear();
+            assertThat(bookingRepository.findById(bExp.getId()).orElseThrow().getStatus())
+                    .isEqualTo(BookingStatus.EXPIRED);
+            assertThat(jdbcTemplate.queryForObject("SELECT active_flag FROM booking_seats WHERE id = ?", Byte.class, bsExp.getId()))
+                    .isNull();
+            assertThat(jdbcTemplate.queryForObject("SELECT active_flag FROM booking_seats WHERE id = ?", Byte.class, bsCanc.getId()))
+                    .isNull();
+            assertThat(jdbcTemplate.queryForObject("SELECT allocation_status FROM booking_seats WHERE id = ?", String.class, bsCancConf.getId()))
+                    .isEqualTo("RELEASED");
+            assertThat(jdbcTemplate.queryForObject("SELECT active_flag FROM booking_seats WHERE id = ?", Byte.class, bsCancConf.getId()))
+                    .isNull();
+            assertThat(jdbcTemplate.queryForObject("SELECT allocation_status FROM booking_seats WHERE id = ?", String.class, bsConf.getId()))
+                    .isEqualTo("CONFIRMED");
+            assertThat(jdbcTemplate.queryForObject("SELECT active_flag FROM booking_seats WHERE id = ?", Byte.class, bsConf.getId()))
+                    .isEqualTo((byte) 1);
+
+            // Confirmed seat L3 cannot be held
+            assertThatThrownBy(() -> txTemplate.execute(status ->
+                    fixedAttemptService.createDraftAttempt(new CreateBookingDraftRequest(
+                            scheduleId, "x@example.com", "+919222222222",
+                            List.of(new PassengerSeatRequest(l3.getId(), "Conflict", 29, PassengerGender.MALE))
+                    ))
+            )).isInstanceOf(ConflictException.class)
+                    .hasMessageContaining("L3");
+
+            // Seat map confirms L1, L2, L4 = HELD, L3 = BOOKED, rest AVAILABLE
+            SeatMapResponse map = seatService.getSeatMap(scheduleId);
+            assertThat(map.totalSeats()).isEqualTo(8);
+            assertThat(map.availableSeats()).isEqualTo(4);
+            assertThat(map.heldSeats()).isEqualTo(3);
+            assertThat(map.bookedSeats()).isEqualTo(1);
+        } finally {
+            cleanupBookingsSince(beforeBookingIds, schedule);
+        }
+    }
+
+    @Test
+    void concurrentSeatHoldRequestsAllowExactlyOneWinnerOnMySql84() throws Exception {
+        BusRoute route = routeRepository.findByOriginCity_CodeAndDestinationCity_Code("PNQ", "BOM").orElseThrow();
+        Bus bus = busRepository.findByRegistrationCode("SAMPLE-BUS-001").orElseThrow();
+        Seat targetSeat = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L1").orElseThrow();
+
+        LocalDate futureDate = LocalDate.now(TimeConfig.TRAVEL_ZONE).plusDays(30);
+        Instant depUtc = futureDate.atTime(9, 0).atZone(TimeConfig.TRAVEL_ZONE).toInstant();
+        Instant arrUtc = depUtc.plus(Duration.ofMinutes(210));
+
+        BusSchedule schedule = null;
+        Set<Long> beforeBookingIds = bookingRepository.findAll().stream().map(Booking::getId).collect(Collectors.toSet());
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        try {
+            schedule = scheduleRepository.saveAndFlush(new BusSchedule(
+                    route, bus, futureDate, depUtc, arrUtc,
+                    new BigDecimal("699.00"), ScheduleStatus.SCHEDULED, true
+            ));
+            final Long scheduleId = schedule.getId();
+
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch go = new CountDownLatch(1);
+            AtomicInteger wins = new AtomicInteger();
+            AtomicInteger conflicts = new AtomicInteger();
+
+            Runnable attempt = () -> {
+                ready.countDown();
+                try {
+                    go.await(5, TimeUnit.SECONDS);
+                    bookingDraftService.createDraft(new CreateBookingDraftRequest(
+                            scheduleId,
+                            Thread.currentThread().getName() + "@example.com",
+                            "+919333333333",
+                            List.of(new PassengerSeatRequest(targetSeat.getId(), "Concurrent Rider", 28, PassengerGender.MALE))
+                    ));
+                    wins.incrementAndGet();
+                } catch (ConflictException | DataIntegrityViolationException | PessimisticLockingFailureException ex) {
+                    conflicts.incrementAndGet();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException(ex);
+                }
+            };
+
+            Future<?> f1 = executor.submit(attempt);
+            Future<?> f2 = executor.submit(attempt);
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            go.countDown();
+            f1.get(15, TimeUnit.SECONDS);
+            f2.get(15, TimeUnit.SECONDS);
+
+            assertThat(wins.get()).isEqualTo(1);
+            assertThat(conflicts.get()).isEqualTo(1);
+
+            Integer activeRows = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM booking_seats WHERE schedule_id = ? AND seat_id = ? AND active_flag = 1",
+                    Integer.class, scheduleId, targetSeat.getId()
+            );
+            assertThat(activeRows).isEqualTo(1);
+        } finally {
+            executor.shutdownNow();
+            cleanupBookingsSince(beforeBookingIds, schedule);
+        }
+    }
+
+    private void cleanupBookingsSince(Set<Long> beforeBookingIds, BusSchedule schedule) {
+        try {
+            List<Long> newBookingIds = bookingRepository.findAll().stream()
+                    .map(Booking::getId)
+                    .filter(id -> !beforeBookingIds.contains(id))
+                    .toList();
+            for (Long bookingId : newBookingIds) {
+                jdbcTemplate.update("DELETE FROM booking_seats WHERE booking_id = ?", bookingId);
+                jdbcTemplate.update("DELETE FROM booking_passengers WHERE booking_id = ?", bookingId);
+                jdbcTemplate.update("DELETE FROM bookings WHERE id = ?", bookingId);
+            }
+        } finally {
+            if (schedule != null) {
+                jdbcTemplate.update("DELETE FROM bus_schedules WHERE id = ?", schedule.getId());
+            }
+            entityManager.clear();
         }
     }
 }

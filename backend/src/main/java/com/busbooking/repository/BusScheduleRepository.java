@@ -3,6 +3,8 @@ package com.busbooking.repository;
 import com.busbooking.entity.BusSchedule;
 import com.busbooking.entity.enums.BusType;
 import com.busbooking.entity.enums.ScheduleStatus;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.QueryHint;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -11,13 +13,25 @@ import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.QueryHints;
 import org.springframework.data.repository.query.Param;
 
 public interface BusScheduleRepository extends JpaRepository<BusSchedule, Long> {
     List<BusSchedule> findByRoute_IdAndServiceDateAndStatus(Long routeId, LocalDate serviceDate, ScheduleStatus status);
 
     boolean existsByBus_IdAndDepartureAtUtc(Long busId, Instant departureAtUtc);
+
+    /**
+     * Acquires an exclusive row lock on the target schedule as the FIRST read in a
+     * booking-draft transaction so concurrent seat-hold requests serialize strictly
+     * without hitting a stale MySQL repeatable-read snapshot.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "5000"))
+    @Query("SELECT s FROM BusSchedule s WHERE s.id = :id")
+    Optional<BusSchedule> findByIdForUpdate(@Param("id") Long id);
 
     @Query("""
             SELECT s FROM BusSchedule s

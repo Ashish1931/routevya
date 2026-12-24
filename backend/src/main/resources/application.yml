@@ -37,6 +37,8 @@ server:
 app:
   name: ${APP_NAME:Routevya}
   data-mode: ${APP_DATA_MODE:SAMPLE}
+  booking:
+    draft-hold-duration: ${BOOKING_DRAFT_HOLD_DURATION:PT15M}
   sample-seed:
     refresh-enabled: false
     days-ahead: 3

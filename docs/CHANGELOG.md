@@ -2,6 +2,27 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.6.0-alpha] - 2026-12-24 — Phase 3D Booking Draft Creation & 15-Minute Seat Holds
+
+### Fixed (PR #5 Review)
+- Extended stale-allocation reconciliation (`BookingSeatRepository.findStaleActiveAllocationsForSchedule`) to clean up both `HELD` and `CONFIRMED` active allocations belonging to `EXPIRED` (→ `EXPIRED`) or `CANCELLED` (→ `RELEASED`) bookings, matching Phase 3C seat-map availability while leaving genuinely `CONFIRMED` bookings untouched.
+- Split draft execution into `BookingDraftAttemptService` (`@Transactional(propagation = Propagation.REQUIRES_NEW)`) and non-transactional retry coordinator `BookingDraftService` (up to 3 attempts exclusively for `uk_bookings_display_code` and `uk_bookings_access_token_hash` collisions, rolling back failed attempts completely with zero partial rows and returning only the winning token).
+- Added explicit `@UniqueConstraint` names (`uk_bookings_display_code`, `uk_bookings_access_token_hash`) on `Booking` entity matching `V2__create_booking_schema.sql` (zero schema migrations).
+- Added `BookingDraftCollisionRetryTest`, `BookingDraftCollisionApiIntegrationTest` (real H2 `REQUIRES_NEW` rollback tests), and `CANCELLED + CONFIRMED` assertions in both H2 and real MySQL 8.4 tests.
+
+### Added
+- `POST /api/v1/bookings/drafts` (`BookingController`, `BookingDraftService`) creating `DRAFT` bookings with 15-minute `HELD` seat holds (`app.booking.draft-hold-duration`, default `PT15M`), server-side fare computation, and zero payment/confirmation side effects.
+- `BookingTokenService`: 256-bit CSPRNG Base64URL access tokens (`43` chars), SHA-256 hex digest storage (`access_token_hash`), and Crockford Base32 `display_code` support labels (`RV-D-XXXXXX`). Plaintext token returned **once** via `X-Booking-Token` header (`Cache-Control: no-store`); never stored, logged, or placed in URLs/bodies.
+- Exclusive schedule row lock (`BusScheduleRepository.findByIdForUpdate` using `PESSIMISTIC_WRITE`, first read in transaction) preventing MySQL repeatable-read stale snapshots and concurrent double-holds.
+- Initial in-transaction stale-allocation reconciliation (`BookingRepository.findBySchedule_IdAndStatusAndExpiresAtUtcLessThanEqual` and `BookingSeatRepository.findStaleHeldAllocationsForSchedule`, later widened to `findStaleActiveAllocationsForSchedule` in the PR #5 review fix above) transitioned expired `DRAFT` bookings and stale allocations before inserting replacement holds while leaving genuinely `CONFIRMED` bookings untouched.
+- Validated request/response DTOs (`CreateBookingDraftRequest`, `PassengerSeatRequest`, `BookingDraftResponse`, `BookingDraftSeatDto`), optional `code` on `BadRequestException`, and `GlobalExceptionHandler` `409 Conflict` (`BOOKING_CONFLICT`) mappings for lock and data-integrity collisions.
+- `BookingTokenServiceTest`, `BookingDraftApiIntegrationTest` (H2 + fixed UTC `Clock`), and two real MySQL 8.4 tests in `MySqlSchemaIntegrationTest` (stale reconciliation + 2-thread concurrent seat-hold race).
+
+### Changed
+- Exposed `X-Booking-Token` in `CorsConfig`; added `app.booking.draft-hold-duration` default in `application.yml`.
+- Zero new database migrations (`V1`, `V2`, and `R__seed_dev_sample_data.sql` unchanged).
+- Updated `README.md`, `docs/API_DOCUMENTATION.md`, `docs/PHASE_3_DESIGN.md`, and `docs/TESTING.md`.
+
 ## [0.5.0-alpha] - 2026-12-24 — Phase 3C Seat Map & Availability API
 
 ### Added
