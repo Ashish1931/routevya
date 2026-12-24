@@ -93,7 +93,7 @@ Routevya currently has **no** operator payment agreements and **no** live paymen
 
 ## 5. Decisions Requiring Project-Owner Approval
 
-The following are **unresolved business decisions** and are **not** decided by this ADR:
+The owner's selected planning defaults (strictly separating intended production policy, the simulated-only January 2027 hackathon scope boundary, and provisional commercial/legal/tax items) are now recorded in [PRODUCT_BUSINESS_DECISIONS.md](PRODUCT_BUSINESS_DECISIONS.md). The eight tracked decision areas remain:
 
 1. **Final business payment model:** Mandatory online payment (recommended), pay at boarding, or hybrid.
 2. **Payment provider selection:** No gateway is chosen yet. Requires explicit approval of vendor, fee structure, KYC/merchant account, and sandbox/production credentials.
