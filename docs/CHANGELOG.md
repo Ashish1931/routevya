@@ -2,6 +2,35 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.5.0-alpha] - 2026-12-24 — Phase 3C Seat Map & Availability API
+
+### Added
+- Read-only `GET /api/v1/schedules/{scheduleId}/seats` (`ScheduleController`, `SeatAvailabilityService`) returning ordered physical seat layout, point-in-time status (`AVAILABLE`, `HELD`, `BOOKED`), reconciled seat counts, `snapshotAtUtc`, `timezone: "Asia/Kolkata"`, and composite `isSample` provenance.
+- Typed response DTOs (`SeatAvailabilityStatus`, `SeatMapItemDto`, `SeatMapResponse`) and minimal `SeatAllocationView` JPQL projection (excludes passenger, contact, token, and display-code columns).
+- `BusScheduleRepository.findDetailedById` (`JOIN FETCH` route, bus, operator) and `BookingSeatRepository.findActiveAllocationViews` (filters by `allocationStatus IN (HELD, CONFIRMED)` and `bus.id` for identical MySQL 8.4 and H2 behavior).
+- `SeatAvailabilityApiIntegrationTest` (H2 + fixed UTC `Clock`) and order-independent MySQL 8.4 integration test `seatMapAvailabilityExecutesCorrectlyAndOrderIndependentlyOnMySql84` in `MySqlSchemaIntegrationTest`.
+
+### Fixed (PR #4 Review)
+- `DevSampleScheduleRefresher` now verifies both `originCity.isActive()` and `destinationCity.isActive()` (eagerly loaded via `@EntityGraph` on `BusRouteRepository.findByOriginCity_CodeAndDestinationCity_Code`) before creating sample schedules, and documents startup-only execution.
+- `SeatAvailabilityService` now enforces `bus.getTotalSeats() == physicalSeats.size()`, returning HTTP `409 Conflict` (`code: "SEAT_LAYOUT_NOT_CONFIGURED"`) via new `ConflictException` instead of silently returning an incomplete/empty seat map.
+- Documented Phase 3D stale-allocation reconciliation requirement in `docs/PHASE_3_DESIGN.md` and expanded the `GET /api/v1/schedules/12/seats` response example in `docs/API_DOCUMENTATION.md` to show all 8 seats.
+
+### Changed
+- No database migrations added; `V1__init_baseline.sql` and `V2__create_booking_schema.sql` remain untouched.
+- Updated `README.md`, `docs/API_DOCUMENTATION.md`, `docs/PHASE_3_DESIGN.md`, and `docs/TESTING.md`.
+
+## [0.4.1-alpha] - 2026-12-24 — Development Sample Data Refresh
+
+### Added
+- `DevSampleScheduleRefresher` (`@Profile("dev")` + `@ConditionalOnProperty("app.sample-seed.refresh-enabled=true")`): idempotently ensures future `is_sample = TRUE` schedules exist across `PNQ→BOM`, `BOM→PNQ`, `PNQ→GOI`, and `PNQ→BLR` for the next `app.sample-seed.days-ahead` (default `3`) `Asia/Kolkata` calendar days using the injected UTC `Clock`.
+- `BusScheduleRepository.existsByBus_IdAndDepartureAtUtc` for non-destructive idempotency checks backed by `uk_schedules_bus_departure`.
+- `DevSampleScheduleRefresherTest` (IST/UTC midnight boundary, idempotency, non-sample/inactive guard, `BusSearchService` discovery, non-`dev` exclusion) and MySQL 8.4 test in `MySqlSchemaIntegrationTest`.
+
+### Changed
+- Kept `db/seed/R__seed_dev_sample_data.sql` unchanged as the static sample catalog seed (Flyway repeatable migrations only re-run on checksum changes, not daily).
+- Added default `app.sample-seed.refresh-enabled: false` in `application.yml` and enabled it strictly in `application-dev.yml`.
+- Updated `docs/DATABASE_DESIGN.md` and `docs/DEVELOPMENT_SETUP.md`.
+
 ## [0.4.0-alpha] - 2026-12-24 — Phase 3B Bus Search & Discovery APIs
 
 ### Added

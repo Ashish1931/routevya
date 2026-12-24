@@ -1,6 +1,6 @@
 # Phase 3 Technical Design — Schema, APIs, Seat Safety & Testing
 
-> **Status:** Partially Implemented — **Phase 3A** (database schema, entities, repositories, dev seed, MySQL 8.4 CI) is merged into `development` (`8942c53`). **Phase 3B** (bus search & discovery REST APIs) is implemented on `feature/phase-3b-bus-search-api`. **Phases 3C–3E** (seat maps, booking drafts, opaque token services, frontend integration) are **not implemented yet**.
+> **Status:** Partially Implemented — **Phase 3A** (database schema, entities, repositories, dev seed, MySQL 8.4 CI) is merged into `development` (`8942c53`). **Phase 3B** (bus search & discovery REST APIs) is merged into `development` (`9d090f0`). **Sample data refresh** (`DevSampleScheduleRefresher`) and **Phase 3C** (read-only seat map & availability API `GET /api/v1/schedules/{scheduleId}/seats`) are implemented on `feature/phase-3c-seat-availability-api`. **Phases 3D–3E** (booking drafts, atomic seat locking, opaque token services, frontend integration) are **not implemented yet**.
 
 ## Confirmed Decisions
 
@@ -337,6 +337,19 @@ All responses use typed Java record DTOs (never JPA entities). Errors return con
    - `T4`: Transaction B acquires the lock, reads the freshly committed state under `READ_COMMITTED`, sees Seat `12` already has `active_flag = 1`, rolls back → returns **`409 Conflict`**.
    - **Safety net:** Even if a competing write bypassed the schedule lock (e.g., manual script or bug), **`UNIQUE(schedule_id, seat_id, active_flag)`** rejects the second insert at the MySQL storage engine level; Spring maps `DataIntegrityViolationException` to **`409 Conflict`**.
 4. **Human confirmation boundary:** Phase 3 stops strictly at `DRAFT`. Confirmation and payment remain deferred.
+
+### Phase 3D Stale-Allocation Reconciliation Requirement
+
+Phase 3C (`GET /api/v1/schedules/{scheduleId}/seats`) is strictly **read-only**: it treats stale `HELD`/`CONFIRMED` allocations belonging to `EXPIRED` or `CANCELLED` bookings (and `DRAFT` holds with `expires_at_utc <= nowUtc`) as `AVAILABLE` in the API snapshot without modifying database rows.
+
+However, in MySQL 8.4 (`V2__create_booking_schema.sql`), the stored generated columns **`active_flag`** and **`active_passenger_flag`** remain `1` for as long as `booking_seats.allocation_status` is `HELD` or `CONFIRMED`. Consequently, `UNIQUE(schedule_id, seat_id, active_flag)` and `UNIQUE(passenger_id, active_passenger_flag)` will continue rejecting new active allocations until stale rows are updated.
+
+Therefore, **Phase 3D booking-draft creation MUST:**
+1. Transition stale `HELD` allocations belonging to expired `DRAFT` bookings (`expires_at_utc <= nowUtc`) to `EXPIRED` (or `RELEASED`).
+2. Ensure `CANCELLED` bookings never retain `HELD`/`CONFIRMED` allocations that block future seat assignments.
+3. Perform stale-allocation reconciliation and new seat allocation inside the **same safe transaction** (before inserting new holds).
+4. Keep the MySQL `UNIQUE` constraints on `active_flag` and `active_passenger_flag` as the final storage-engine guard against duplicate active seat allocations.
+5. Handle concurrent booking requests atomically (schedule-level `PESSIMISTIC_WRITE` lock + `409 Conflict` mapping on constraint violation).
 
 ---
 

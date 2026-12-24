@@ -9,6 +9,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface BusRouteRepository extends JpaRepository<BusRoute, Long> {
+    @EntityGraph(attributePaths = {"originCity", "destinationCity"})
     Optional<BusRoute> findByOriginCity_CodeAndDestinationCity_Code(String originCode, String destinationCode);
 
     List<BusRoute> findByActiveTrue();
