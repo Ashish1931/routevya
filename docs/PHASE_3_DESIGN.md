@@ -1,6 +1,6 @@
 # Phase 3 Technical Design — Schema, APIs, Seat Safety & Testing
 
-> **Status:** Partially Implemented — **Phase 3A** (database schema, entities, repositories, dev seed, MySQL 8.4 CI) is merged into `development` (`8942c53`). **Phase 3B** (bus search & discovery REST APIs) is merged into `development` (`9d090f0`). **Sample data refresh** (`DevSampleScheduleRefresher`) and **Phase 3C** (read-only seat map & availability API `GET /api/v1/schedules/{scheduleId}/seats`) are implemented on `feature/phase-3c-seat-availability-api`. **Phases 3D–3E** (booking drafts, atomic seat locking, opaque token services, frontend integration) are **not implemented yet**.
+> **Status:** Partially Implemented — **Phase 3A** (database schema, entities, repositories, dev seed, MySQL 8.4 CI) is merged into `development` (`8942c53`). **Phase 3B** (bus search & discovery REST APIs) is merged into `development` (`9d090f0`). **Phase 3C** (sample data refresh & read-only seat map API) is merged into `development` (`163e673`). **Phase 3D** (`POST /api/v1/bookings/drafts`, 15-minute `HELD` seat holds, stale-allocation reconciliation, `PESSIMISTIC_WRITE` schedule locking, and `X-Booking-Token` header-only CSPRNG delivery) is implemented on `feature/phase-3d-booking-draft-seat-holds`. **Later milestones** (draft retrieval `GET /api/v1/bookings/current`, confirmation, cancellation, payments, frontend integration) are **not implemented yet**.
 
 ## Confirmed Decisions
 
@@ -222,7 +222,7 @@ Short human-readable references like `RV-DRAFT-8F3K2P` carry only ~30 bits of en
 2. **Enumeration resistance:** Random 256-bit tokens cannot be sequentially walked or guessed. Numeric primary key `bookings.id` is **never** exposed in URLs, JSON payloads, or error messages.
 3. **Hash-at-rest:** Only `SHA-256(access_token)` is stored in MySQL (`access_token_hash`). Even a read-only SQL dump cannot replay active booking retrieval tokens.
 4. **Constant-time verification:** Compare hashes using `MessageDigest.isEqual(...)` (and query by exact indexed SHA-256 hash).
-5. **Returned once:** The plaintext `access_token` is returned **only** in the `201 Created` response of `POST /api/v1/bookings/drafts`. Subsequent reads never re-emit it.
+5. **Returned once (implemented in Phase 3D):** The plaintext `access_token` is returned **only once** in the **`X-Booking-Token` response header** (with `Cache-Control: no-store`) of `POST /api/v1/bookings/drafts` — never inside JSON response bodies, URLs, or logs. Subsequent reads never re-emit it.
 6. **Transport & log hygiene (avoiding URL leakage):**
    - **Preferred endpoint:** `POST /api/v1/bookings/lookup` (or `GET /api/v1/bookings/current`) accepting the token in the **`X-Booking-Token`** HTTP header rather than the URL path, because URL paths are routinely recorded in reverse-proxy logs, browser history, and `Referer` headers.
    - Do **not** log `X-Booking-Token`, request bodies containing PII, or query strings containing tokens.

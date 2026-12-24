@@ -2,6 +2,21 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.6.0-alpha] - 2026-12-24 — Phase 3D Booking Draft Creation & 15-Minute Seat Holds
+
+### Added
+- `POST /api/v1/bookings/drafts` (`BookingController`, `BookingDraftService`) creating `DRAFT` bookings with 15-minute `HELD` seat holds (`app.booking.draft-hold-duration`, default `PT15M`), server-side fare computation, and zero payment/confirmation side effects.
+- `BookingTokenService`: 256-bit CSPRNG Base64URL access tokens (`43` chars), SHA-256 hex digest storage (`access_token_hash`), and Crockford Base32 `display_code` support labels (`RV-D-XXXXXX`). Plaintext token returned **once** via `X-Booking-Token` header (`Cache-Control: no-store`); never stored, logged, or placed in URLs/bodies.
+- Exclusive schedule row lock (`BusScheduleRepository.findByIdForUpdate` using `PESSIMISTIC_WRITE`, first read in transaction) preventing MySQL repeatable-read stale snapshots and concurrent double-holds.
+- In-transaction stale-allocation reconciliation (`BookingRepository.findBySchedule_IdAndStatusAndExpiresAtUtcLessThanEqual` and `BookingSeatRepository.findStaleHeldAllocationsForSchedule`): transitions expired `DRAFT` bookings and stale `HELD` rows on `EXPIRED`/`CANCELLED` bookings to `EXPIRED`/`RELEASED` and flushes before checking availability or inserting replacement holds; never touches `CONFIRMED` rows.
+- Validated request/response DTOs (`CreateBookingDraftRequest`, `PassengerSeatRequest`, `BookingDraftResponse`, `BookingDraftSeatDto`), optional `code` on `BadRequestException`, and `GlobalExceptionHandler` `409 Conflict` (`BOOKING_CONFLICT`) mappings for lock and data-integrity collisions.
+- `BookingTokenServiceTest`, `BookingDraftApiIntegrationTest` (H2 + fixed UTC `Clock`), and two real MySQL 8.4 tests in `MySqlSchemaIntegrationTest` (stale reconciliation + 2-thread concurrent seat-hold race).
+
+### Changed
+- Exposed `X-Booking-Token` in `CorsConfig`; added `app.booking.draft-hold-duration` default in `application.yml`.
+- Zero new database migrations (`V1`, `V2`, and `R__seed_dev_sample_data.sql` unchanged).
+- Updated `README.md`, `docs/API_DOCUMENTATION.md`, `docs/PHASE_3_DESIGN.md`, and `docs/TESTING.md`.
+
 ## [0.5.0-alpha] - 2026-12-24 — Phase 3C Seat Map & Availability API
 
 ### Added

@@ -197,9 +197,76 @@ Returns a read-only, point-in-time seat map and availability snapshot for a sche
 }
 ```
 
+### 7. `POST /api/v1/bookings/drafts` *(Phase 3D)*
+
+Creates a `DRAFT` booking and holds 1–6 selected seats for **15 minutes** (configurable via `app.booking.draft-hold-duration`, default `PT15M`). No payment is processed and no booking is confirmed.
+
+- **Security & token delivery:** Generates a 256-bit CSPRNG opaque token (`43` URL-safe Base64 characters), stores **only its SHA-256 hex digest** in `bookings.access_token_hash`, and returns the plaintext token **once** via the **`X-Booking-Token`** HTTP response header (`Cache-Control: no-store`). Never included in JSON bodies, URLs, or logs. Numeric `booking.id` and `passenger.id` are never exposed.
+- **Server-side pricing:** Any client-supplied fare field is ignored; `totalAmountInr` is always computed from `bus_schedules.base_fare_inr * passengerCount`.
+- **Concurrency & stale reconciliation:** Acquires a `PESSIMISTIC_WRITE` row lock on the target `bus_schedules` row as the first database read in the transaction, transitions expired `DRAFT` bookings (`expiresAtUtc <= nowUtc`) and stale `HELD` allocations on `EXPIRED`/`CANCELLED` bookings (never touching `CONFIRMED` rows), flushes so MySQL generated `active_flag` flips to `NULL`, re-reads active allocations, and persists the new draft + `HELD` allocations atomically.
+
+**Request body:**
+```json
+{
+  "scheduleId": 12,
+  "contactEmail": "asha@example.com",
+  "contactPhone": "+919876543210",
+  "passengers": [
+    {
+      "seatId": 1,
+      "fullName": "Asha Kulkarni",
+      "age": 29,
+      "gender": "FEMALE"
+    }
+  ]
+}
+```
+
+**Response:** `201 Created` (`X-Booking-Token: <43-char-token>`, `Cache-Control: no-store`)
+```json
+{
+  "displayCode": "RV-D-8F3K2P",
+  "status": "DRAFT",
+  "dataMode": "SAMPLE",
+  "isSample": true,
+  "scheduleId": 12,
+  "serviceDate": "2027-01-10",
+  "displayTimezone": "Asia/Kolkata",
+  "departureAtUtc": "2027-01-10T01:30:00Z",
+  "arrivalAtUtc": "2027-01-10T05:00:00Z",
+  "totalAmountInr": 699.00,
+  "createdAtUtc": "2027-01-05T19:00:00Z",
+  "expiresAtUtc": "2027-01-05T19:15:00Z",
+  "holdDurationSeconds": 900,
+  "seats": [
+    {
+      "seatId": 1,
+      "seatCode": "L1",
+      "deck": "LOWER",
+      "seatType": "SLEEPER",
+      "passengerName": "Asha Kulkarni",
+      "fareInr": 699.00
+    }
+  ],
+  "confirmationRequired": true,
+  "note": "Booking draft only. Not confirmed and no payment processed. Store X-Booking-Token safely."
+}
+```
+
+**Error codes:**
+- `400 Bad Request` — Bean Validation errors (`passengers` empty or `> 6`, invalid email/phone/age/gender).
+- `400 Bad Request` (`DUPLICATE_SEAT_SELECTION`) — same `seatId` repeated in request.
+- `400 Bad Request` (`INVALID_SEAT_SELECTION`) — `seatId` does not belong to this schedule's bus.
+- `404 Not Found` — schedule does not exist.
+- `409 Conflict` (`SCHEDULE_NOT_BOOKABLE`) — schedule is `CANCELLED` or route/origin/destination is inactive.
+- `409 Conflict` (`SCHEDULE_DEPARTED`) — schedule departure is `<= nowUtc`.
+- `409 Conflict` (`SEAT_LAYOUT_NOT_CONFIGURED`) — bus declared `totalSeats` differs from physical `seats` rows.
+- `409 Conflict` (`SEAT_ALREADY_UNAVAILABLE`) — requested seat is actively held or booked.
+- `409 Conflict` (`BOOKING_CONFLICT`) — concurrent lock or unique-constraint conflict (safe generic message, never raw SQL).
+
 ---
 
 ## Planned Endpoints (Later Milestones)
 
-- `POST /api/v1/bookings/drafts` *(Phase 3D)*
-- `GET /api/v1/bookings/current` with `X-Booking-Token` header *(Phase 3D)*
+- `GET /api/v1/bookings/current` with `X-Booking-Token` header *(next milestone — draft retrieval)*
+- Payment processing, final booking confirmation, and cancellation workflows *(deferred)*
