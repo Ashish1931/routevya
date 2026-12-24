@@ -8,6 +8,9 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -40,6 +43,7 @@ public class BookingRateLimitInterceptor implements HandlerInterceptor {
     public static final String RATE_LIMIT_CODE = "RATE_LIMIT_EXCEEDED";
     public static final String RATE_LIMIT_MESSAGE = "Too many requests. Please try again later.";
 
+    static final Duration LOG_SUMMARY_INTERVAL = Duration.ofMinutes(1);
     private static final Logger log = LoggerFactory.getLogger(BookingRateLimitInterceptor.class);
 
     private final RateLimitProperties properties;
@@ -47,6 +51,7 @@ public class BookingRateLimitInterceptor implements HandlerInterceptor {
     private final InMemoryRateLimiter rateLimiter;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final EnumMap<Bucket, RejectionLogWindow> logWindows = new EnumMap<>(Bucket.class);
 
     public BookingRateLimitInterceptor(
             RateLimitProperties properties,
@@ -60,6 +65,9 @@ public class BookingRateLimitInterceptor implements HandlerInterceptor {
         this.rateLimiter = rateLimiter;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        for (Bucket bucket : Bucket.values()) {
+            logWindows.put(bucket, new RejectionLogWindow());
+        }
     }
 
     @Override
@@ -87,11 +95,13 @@ public class BookingRateLimitInterceptor implements HandlerInterceptor {
         response.setHeader(HttpHeaders.RETRY_AFTER, String.valueOf(decision.retryAfterSeconds()));
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
 
-        // Log only bucket name and retry window — never tokens, hashes, headers, or PII.
-        log.warn("Rate limit exceeded for bucket={} retryAfterSeconds={}", bucket, decision.retryAfterSeconds());
+        Instant now = clock.instant();
+        // Bounded periodic summary per bucket (O(1) memory) to prevent log amplification under floods.
+        // Never logs client IP addresses, tokens, hashes, headers, or PII.
+        logRateLimitSummaryIfDue(bucket, now, decision.retryAfterSeconds());
 
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("timestamp", clock.instant().toString());
+        body.put("timestamp", now.toString());
         body.put("status", HttpStatus.TOO_MANY_REQUESTS.value());
         body.put("error", "Too Many Requests");
         body.put("code", RATE_LIMIT_CODE);
@@ -99,6 +109,46 @@ public class BookingRateLimitInterceptor implements HandlerInterceptor {
 
         response.getWriter().write(objectMapper.writeValueAsString(body));
         return false;
+    }
+
+    private void logRateLimitSummaryIfDue(Bucket bucket, Instant now, long retryAfterSeconds) {
+        RejectionLogWindow window = logWindows.get(bucket);
+        LogEmission emission = window.recordRejection(now, LOG_SUMMARY_INTERVAL);
+        if (!emission.shouldLog()) {
+            return;
+        }
+        if (emission.suppressedSinceLastLog() > 0) {
+            log.warn(
+                    "Rate limit active for bucket={} retryAfterSeconds={} suppressedSinceLastLog={}",
+                    bucket,
+                    retryAfterSeconds,
+                    emission.suppressedSinceLastLog()
+            );
+        } else {
+            log.warn(
+                    "Rate limit active for bucket={} retryAfterSeconds={}",
+                    bucket,
+                    retryAfterSeconds
+            );
+        }
+    }
+
+    private record LogEmission(boolean shouldLog, long suppressedSinceLastLog) {}
+
+    private static final class RejectionLogWindow {
+        private Instant windowStart;
+        private long suppressedCount;
+
+        private synchronized LogEmission recordRejection(Instant now, Duration interval) {
+            if (windowStart == null || !now.isBefore(windowStart.plus(interval))) {
+                long suppressed = suppressedCount;
+                windowStart = now;
+                suppressedCount = 0L;
+                return new LogEmission(true, suppressed);
+            }
+            suppressedCount++;
+            return new LogEmission(false, 0L);
+        }
     }
 
     private static Bucket resolveBucket(HttpServletRequest request) {
