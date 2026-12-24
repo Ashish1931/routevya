@@ -2,6 +2,14 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.8.1-alpha] - 2026-12-24 — Phase 3G Payment & Confirmation Architecture (Docs Only)
+
+### Added (Documentation Only — No Code or Migrations Changed)
+- Added [PHASE_3G_PAYMENT_CONFIRMATION_ADR.md](PHASE_3G_PAYMENT_CONFIRMATION_ADR.md) defining the architecture baseline, payment model comparison, unresolved owner decisions, separate `BookingStatus` and payment state machines, provider-neutral adapter design, webhook verification, idempotency, payment-vs-expiry race resolution, proposed API contracts (not implemented), cancellation/refund boundaries, Open Agentic Web alignment, proposed `V3` schema, testing strategy, and threat model.
+
+### Changed (Documentation Consistency)
+- Synced stale descriptions across `PHASE_3_DESIGN.md` (`BOOKED` seat-map status), `DATABASE_DESIGN.md` (`access_token_hash` implemented in 3D/3E), and `API_DOCUMENTATION.md` (expiry sweep moved out of deferred list), and cross-linked the Phase 3G ADR in `SECURITY.md` and `TESTING.md`.
+
 ## [0.8.0-alpha] - 2026-12-24 — Phase 3F Security & Operational Hardening
 
 ### Fixed (PR #7 Review)

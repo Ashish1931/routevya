@@ -187,7 +187,7 @@ erDiagram
 
 ## B. Time & Timezone Strategy
 
-> **Important alignment note:** The existing Phase 1 [application.yml](file:///C:/Users/sunbeam/OneDrive/Desktop/AI_Supported_Bus_Booking_System/backend/src/main/resources/application.yml) currently sets `hibernate.jdbc.time_zone: Asia/Kolkata` and JDBC `serverTimezone=Asia/Kolkata`. During Phase 3 implementation, we will explicitly standardize storage and comparisons to **UTC** so expiry logic is immune to server locale or DST differences.
+> **Alignment status (completed in Phase 3A):** [application.yml](../backend/src/main/resources/application.yml) now sets `hibernate.jdbc.time_zone: UTC`, `hibernate.timezone.default_storage: NORMALIZE_UTC`, and JDBC `connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true`, and `BusBookingApplication.ensureUtcDefaultTimezone()` forces UTC before Connector/J initializes so expiry logic is immune to server locale or DST differences.
 
 1. **Storage (`DATETIME(3)` in UTC):**
    - Use **`DATETIME(3)`** (not `TIMESTAMP`) for `departure_at_utc`, `arrival_at_utc`, `created_at_utc`, and `expires_at_utc`.
@@ -244,7 +244,7 @@ All responses use typed Java record DTOs (never JPA entities). Errors return con
 | `GET /api/v1/routes` | List active routes with city DTOs | `?origin=&destination=` | `200` |
 | `GET /api/v1/buses/search` | Search scheduled buses by IST `service_date` | `?origin=PNQ&destination=BOM&date=2026-12-24&busType=&maxFare=&sort=fare_asc&page=0&size=20` | `200`, `400` |
 | `GET /api/v1/buses/{id}` | Bus & operator details, amenities, seat summary | Path `{id}` | `200`, `404` |
-| `GET /api/v1/schedules/{id}/seats` | Schedule seat map (`AVAILABLE`, `HELD`, `CONFIRMED`) | Path `{id}` | `200`, `404` |
+| `GET /api/v1/schedules/{id}/seats` | Schedule seat map (`AVAILABLE`, `HELD`, `BOOKED`) | Path `{id}` | `200`, `400`, `404`, `409` |
 | `POST /api/v1/bookings/drafts` | Create time-limited booking **draft** (`expires_at_utc = now + draftHoldDuration`) | JSON body | `201`, `400`, `404`, `409`, `429` |
 | `GET /api/v1/bookings/current` | Retrieve single draft via opaque token (no numeric ID, masked PII, `Cache-Control: no-store`) | Header `X-Booking-Token: <43-char-token>` | `200`, `400`, `404`, `409`, `410`, `429` |
 
@@ -366,7 +366,7 @@ Response headers:
    - `T3`: Transaction A validates Seat `12` is free, inserts `booking_seats (schedule_id=101, seat_id=12, allocation_status='HELD', active_flag=1)`, commits, and releases the lock → returns **`201 Created`**.
    - `T4`: Transaction B acquires the lock, performs fresh locking/current reads after Transaction A commits, sees Seat `12` already has an active `HELD` allocation, rolls back → returns **`409 Conflict`** (`SEAT_ALREADY_UNAVAILABLE` or `BOOKING_CONFLICT`).
    - **Safety net:** Even if a competing write bypassed the schedule lock (e.g., manual script or bug), **`UNIQUE(schedule_id, seat_id, active_flag)`** rejects the second insert at the MySQL storage engine level; Spring maps `DataIntegrityViolationException` to **`409 Conflict`** (`BOOKING_CONFLICT`).
-5. **Human confirmation boundary:** Phase 3D stops strictly at `DRAFT`; Phase 3F adds production-safe logging, per-IP rate limiting, and a deadlock-free scheduled expiry sweep (`FOR UPDATE SKIP LOCKED` in ascending `schedule_id` order, preserving lazy reconciliation as defense-in-depth). Final confirmation, payments, cancellation workflows, seat-hold renewal, frontend booking wiring, and Agentic Web integration remain deferred.
+5. **Human confirmation boundary:** Phase 3D stops strictly at `DRAFT`; Phase 3F adds production-safe logging, per-IP rate limiting, and a deadlock-free scheduled expiry sweep (`FOR UPDATE SKIP LOCKED` in ascending `schedule_id` order, preserving lazy reconciliation as defense-in-depth). Phase 3G documents the proposed payment & confirmation architecture in [PHASE_3G_PAYMENT_CONFIRMATION_ADR.md](PHASE_3G_PAYMENT_CONFIRMATION_ADR.md) (**proposed — not implemented**). Final confirmation, payments, cancellation workflows, seat-hold renewal, frontend booking wiring, and Agentic Web integration remain deferred.
 
 ### Phase 3D Stale-Allocation Reconciliation Requirement
 
