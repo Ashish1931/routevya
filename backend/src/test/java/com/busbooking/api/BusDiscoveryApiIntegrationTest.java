@@ -117,9 +117,16 @@ class BusDiscoveryApiIntegrationTest {
 
         BusRoute pnqBom = routeRepository.save(new BusRoute(pnq, bom, 150, 210, true, true));
         routeRepository.save(new BusRoute(bom, pnq, 150, 210, true, true));
-        routeRepository.save(new BusRoute(pnq, goi, 450, 600, false, true)); // inactive route
+        BusRoute inactiveRoute = routeRepository.save(new BusRoute(pnq, goi, 450, 600, false, true)); // inactive route
         routeRepository.save(new BusRoute(pnq, inactiveCity, 1400, 1500, true, true)); // inactive dest city
         routeRepository.save(new BusRoute(pnq, blr, 840, 900, true, true));
+
+        // Scheduled departure on an inactive route (both cities active) -> must be excluded from search
+        scheduleRepository.save(new BusSchedule(
+                inactiveRoute, acSleeperBus, IST_TODAY,
+                Instant.parse("2026-12-28T05:00:00Z"), Instant.parse("2026-12-28T15:00:00Z"),
+                new BigDecimal("1199.00"), ScheduleStatus.SCHEDULED, true
+        ));
 
         // Past departure on IST today (18:30Z < 19:00Z FIXED_NOW) -> must be excluded
         scheduleRepository.save(new BusSchedule(
@@ -204,6 +211,23 @@ class BusDiscoveryApiIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status", is(400)));
 
+        // Equal city names must break ties deterministically by origin/destination city code, then route ID
+        City sameNameB = cityRepository.save(new City("XXB", "Alpha", "State B", true));
+        City sameNameA = cityRepository.save(new City("XXA", "Alpha", "State A", true));
+        City destZ = cityRepository.save(new City("ZZZ", "Omega", "State Z", true));
+        City destY = cityRepository.save(new City("YYY", "Omega", "State Y", true));
+        routeRepository.save(new BusRoute(sameNameB, destZ, 100, 120, true, true));
+        routeRepository.save(new BusRoute(sameNameA, destZ, 100, 120, true, true));
+        routeRepository.save(new BusRoute(sameNameA, destY, 100, 120, true, true));
+
+        mockMvc.perform(get("/api/v1/routes").param("destination", "ZZZ"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].origin.code", contains("XXA", "XXB")));
+
+        mockMvc.perform(get("/api/v1/routes").param("origin", "XXA"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].destination.code", contains("YYY", "ZZZ")));
+
         mockMvc.perform(get("/api/v1/routes").param("origin", "XYZ"))
                 .andExpect(status().isBadRequest());
     }
@@ -223,6 +247,27 @@ class BusDiscoveryApiIntegrationTest {
                         .param("destination", "PNQ")
                         .param("date", IST_TODAY.toString()))
                 .andExpect(status().isBadRequest());
+
+        // Inactive origin or destination city -> 400
+        mockMvc.perform(get("/api/v1/buses/search")
+                        .param("origin", "DEL")
+                        .param("destination", "BOM")
+                        .param("date", IST_TODAY.toString()))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/api/v1/buses/search")
+                        .param("origin", "PNQ")
+                        .param("destination", "DEL")
+                        .param("date", IST_TODAY.toString()))
+                .andExpect(status().isBadRequest());
+
+        // Scheduled departure on an inactive route (both cities active) -> excluded from results
+        mockMvc.perform(get("/api/v1/buses/search")
+                        .param("origin", "PNQ")
+                        .param("destination", "GOI")
+                        .param("date", IST_TODAY.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.results", hasSize(0)))
+                .andExpect(jsonPath("$.totalElements", is(0)));
 
         // Missing required param -> 400
         mockMvc.perform(get("/api/v1/buses/search")

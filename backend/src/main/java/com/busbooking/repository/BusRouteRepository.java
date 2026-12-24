@@ -21,7 +21,11 @@ public interface BusRouteRepository extends JpaRepository<BusRoute, Long> {
               AND r.destinationCity.active = true
               AND (:originCode IS NULL OR UPPER(r.originCity.code) = UPPER(:originCode))
               AND (:destinationCode IS NULL OR UPPER(r.destinationCity.code) = UPPER(:destinationCode))
-            ORDER BY r.originCity.name ASC, r.destinationCity.name ASC
+            ORDER BY r.originCity.name ASC,
+                     r.destinationCity.name ASC,
+                     r.originCity.code ASC,
+                     r.destinationCity.code ASC,
+                     r.id ASC
             """)
     List<BusRoute> findActiveRoutes(
             @Param("originCode") String originCode,

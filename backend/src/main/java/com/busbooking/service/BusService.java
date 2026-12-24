@@ -23,6 +23,8 @@ public class BusService {
         Bus bus = busRepository.findWithOperatorById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Bus not found with id: " + id));
 
+        boolean isSample = bus.isSample() || bus.getOperator().isSample();
+
         return new BusDetailsDto(
                 bus.getId(),
                 bus.getModelName(),
@@ -30,7 +32,7 @@ public class BusService {
                 bus.getTotalSeats(),
                 amenitiesParser.parse(bus.getAmenitiesJson(), bus.getId()),
                 bus.getOperator().getName(),
-                bus.isSample()
+                isSample
         );
     }
 }

@@ -423,18 +423,77 @@ class MySqlSchemaIntegrationTest {
                 .extracting(b -> b.getOperator().getName())
                 .isEqualTo("Routevya Demo Express");
 
-        // Paginated JOIN FETCH schedule search query with Sort + explicit countQuery
-        Page<BusSchedule> page = scheduleRepository.searchScheduled(
-                "PNQ",
-                "BOM",
-                LocalDate.of(2026, 12, 28),
-                Instant.parse("2026-12-27T00:00:00Z"),
-                BusType.AC_SLEEPER,
-                new BigDecimal("800.00"),
-                PageRequest.of(0, 10, Sort.by(Sort.Order.asc("baseFareInr"), Sort.Order.asc("departureAtUtc"), Sort.Order.asc("id")))
+        // Multi-record pagination & sorting across BOTH seeded PNQ->BOM schedules on 2026-12-28
+        Sort fareAsc = Sort.by(
+                Sort.Order.asc("baseFareInr"),
+                Sort.Order.asc("departureAtUtc"),
+                Sort.Order.asc("id")
         );
-        assertThat(page.getTotalElements()).isEqualTo(1L);
-        assertThat(page.getContent().get(0).getBus().getOperator().getName()).isEqualTo("Routevya Demo Express");
-        assertThat(page.getContent().get(0).getBaseFareInr()).isEqualByComparingTo("699.00");
+        Instant beforeBoth = Instant.parse("2026-12-27T00:00:00Z");
+
+        Page<BusSchedule> page0 = scheduleRepository.searchScheduled(
+                "PNQ", "BOM", LocalDate.of(2026, 12, 28), beforeBoth, null, null,
+                PageRequest.of(0, 1, fareAsc)
+        );
+        assertThat(page0.getTotalElements()).isEqualTo(2L);
+        assertThat(page0.getTotalPages()).isEqualTo(2);
+        assertThat(page0.isFirst()).isTrue();
+        assertThat(page0.isLast()).isFalse();
+        assertThat(page0.getContent()).hasSize(1);
+        assertThat(page0.getContent().get(0).getBaseFareInr()).isEqualByComparingTo("499.00");
+        assertThat(page0.getContent().get(0).getBus().getOperator().getName()).isEqualTo("Sample Western Coach");
+
+        Page<BusSchedule> page1 = scheduleRepository.searchScheduled(
+                "PNQ", "BOM", LocalDate.of(2026, 12, 28), beforeBoth, null, null,
+                PageRequest.of(1, 1, fareAsc)
+        );
+        assertThat(page1.getTotalElements()).isEqualTo(2L);
+        assertThat(page1.getTotalPages()).isEqualTo(2);
+        assertThat(page1.isFirst()).isFalse();
+        assertThat(page1.isLast()).isTrue();
+        assertThat(page1.getContent()).hasSize(1);
+        assertThat(page1.getContent().get(0).getBaseFareInr()).isEqualByComparingTo("699.00");
+        assertThat(page1.getContent().get(0).getBus().getOperator().getName()).isEqualTo("Routevya Demo Express");
+
+        // Inactive route exclusion (both cities active, route is_active = false)
+        City nsk = null;
+        City str = null;
+        BusRoute inactiveRoute = null;
+        BusSchedule inactiveSchedule = null;
+        try {
+            nsk = cityRepository.saveAndFlush(new City("NSK", "Nashik", "Maharashtra", true));
+            str = cityRepository.saveAndFlush(new City("STR", "Satara", "Maharashtra", true));
+            inactiveRoute = routeRepository.saveAndFlush(new BusRoute(nsk, str, 320, 420, false, true));
+            inactiveSchedule = scheduleRepository.saveAndFlush(new BusSchedule(
+                    inactiveRoute, seededBus, LocalDate.of(2027, 2, 1),
+                    Instant.parse("2027-02-01T02:00:00Z"), Instant.parse("2027-02-01T09:00:00Z"),
+                    new BigDecimal("550.00"), ScheduleStatus.SCHEDULED, true
+            ));
+
+            assertThat(routeRepository.findActiveRoutes("NSK", "STR")).isEmpty();
+            Page<BusSchedule> inactiveSearch = scheduleRepository.searchScheduled(
+                    "NSK", "STR", LocalDate.of(2027, 2, 1), Instant.parse("2027-01-31T00:00:00Z"),
+                    null, null, PageRequest.of(0, 10, fareAsc)
+            );
+            assertThat(inactiveSearch.getTotalElements()).isZero();
+            assertThat(inactiveSearch.getContent()).isEmpty();
+        } finally {
+            // Clean up synthetic test records so table-count assertions in other tests stay order-independent.
+            if (inactiveSchedule != null) {
+                scheduleRepository.deleteById(inactiveSchedule.getId());
+                scheduleRepository.flush();
+            }
+            if (inactiveRoute != null) {
+                routeRepository.deleteById(inactiveRoute.getId());
+                routeRepository.flush();
+            }
+            if (nsk != null) {
+                cityRepository.deleteById(nsk.getId());
+            }
+            if (str != null) {
+                cityRepository.deleteById(str.getId());
+            }
+            cityRepository.flush();
+        }
     }
 }

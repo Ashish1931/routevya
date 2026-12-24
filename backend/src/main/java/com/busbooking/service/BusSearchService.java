@@ -152,6 +152,11 @@ public class BusSearchService {
         Bus bus = schedule.getBus();
         long durationMinutes = Duration.between(schedule.getDepartureAtUtc(), schedule.getArrivalAtUtc()).toMinutes();
 
+        boolean isSample = schedule.isSample()
+                || bus.isSample()
+                || bus.getOperator().isSample()
+                || schedule.getRoute().isSample();
+
         return new BusSearchResultDto(
                 schedule.getId(),
                 bus.getId(),
@@ -168,7 +173,7 @@ public class BusSearchService {
                 TimeConfig.TRAVEL_ZONE.getId(),
                 durationMinutes,
                 schedule.getBaseFareInr(),
-                schedule.isSample()
+                isSample
         );
     }
 }

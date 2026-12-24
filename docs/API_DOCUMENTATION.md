@@ -46,7 +46,7 @@ Lists active cities ordered by `name ASC, code ASC`.
 
 ### 3. `GET /api/v1/routes` *(Phase 3B)*
 
-Lists active directed routes where both origin and destination cities are active, sorted by origin city name then destination city name. Reverse corridors are separate routes.
+Lists active directed routes where both origin and destination cities are active, sorted deterministically by `origin.name`, `destination.name`, `origin.code`, `destination.code`, and route `id`. Reverse corridors are separate routes.
 
 - **Optional query parameters:** `origin`, `destination` (city codes, case-insensitive). Unknown or inactive supplied city codes return `400 Bad Request`. Valid filters with no matching route return `200 OK` with `[]`.
 
@@ -76,7 +76,11 @@ Searches future `SCHEDULED` departures matching an exact `Asia/Kolkata` `service
   - `page`: default `0` (`>= 0`)
   - `size`: default `20` (`1..50`)
 
-> **Transparency note:** `totalSeats` is **physical bus capacity**, not available seats. `baseFareInr` is the schedule's base fare, not a final seat-specific fare. Records marked `isSample: true` are synthetic development data.
+> **Transparency & `isSample` provenance rule:** `totalSeats` is **physical bus capacity**, not available seats. `baseFareInr` is the schedule's base fare, not a final seat-specific fare. `isSample` is **`true`** whenever **any** contributing entity is synthetic:
+> - `BusSearchResultDto`: `schedule.isSample || bus.isSample || operator.isSample || route.isSample`
+> - `BusDetailsDto`: `bus.isSample || operator.isSample`
+> - `RouteDto`: `route.isSample`
+> `isSample` is `false` only when all contributing entities are non-sample.
 
 **Example:** `GET /api/v1/buses/search?origin=PNQ&destination=BOM&date=2026-12-28&busType=AC_SLEEPER&maxFare=800&sort=fare_asc&page=0&size=20` → `200 OK`
 ```json
