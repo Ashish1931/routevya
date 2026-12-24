@@ -37,6 +37,7 @@ import com.busbooking.repository.BusRouteRepository;
 import com.busbooking.repository.BusScheduleRepository;
 import com.busbooking.repository.CityRepository;
 import com.busbooking.repository.SeatRepository;
+import com.busbooking.service.BookingDraftAttemptService;
 import com.busbooking.service.BookingDraftService;
 import com.busbooking.service.BookingTokenService;
 import com.busbooking.service.DevSampleScheduleRefresher;
@@ -754,6 +755,7 @@ class MySqlSchemaIntegrationTest {
         Seat l1 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L1").orElseThrow();
         Seat l2 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L2").orElseThrow();
         Seat l3 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L3").orElseThrow();
+        Seat l4 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L4").orElseThrow();
 
         BusSchedule schedule = null;
         Set<Long> beforeBookingIds = bookingRepository.findAll().stream().map(Booking::getId).collect(Collectors.toSet());
@@ -785,29 +787,40 @@ class MySqlSchemaIntegrationTest {
 
             BookingPassenger pExp = passengerRepository.saveAndFlush(new BookingPassenger(bExp, "Old Exp", 25, PassengerGender.MALE));
             BookingPassenger pCanc = passengerRepository.saveAndFlush(new BookingPassenger(bCanc, "Old Canc", 26, PassengerGender.FEMALE));
+            BookingPassenger pCancConf = passengerRepository.saveAndFlush(new BookingPassenger(bCanc, "Old Canc Conf", 27, PassengerGender.MALE));
             BookingPassenger pConf = passengerRepository.saveAndFlush(new BookingPassenger(bConf, "Valid Conf", 30, PassengerGender.OTHER));
 
             BookingSeat bsExp = bookingSeatRepository.saveAndFlush(
                     new BookingSeat(bExp, schedule, bus, l1, pExp, new BigDecimal("699.00"), SeatAllocationStatus.HELD));
             BookingSeat bsCanc = bookingSeatRepository.saveAndFlush(
                     new BookingSeat(bCanc, schedule, bus, l2, pCanc, new BigDecimal("699.00"), SeatAllocationStatus.HELD));
+            BookingSeat bsCancConf = bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(bCanc, schedule, bus, l4, pCancConf, new BigDecimal("699.00"), SeatAllocationStatus.CONFIRMED));
             BookingSeat bsConf = bookingSeatRepository.saveAndFlush(
                     new BookingSeat(bConf, schedule, bus, l3, pConf, new BigDecimal("699.00"), SeatAllocationStatus.CONFIRMED));
 
-            BookingDraftService fixedDraftService = new BookingDraftService(
+            SeatAvailabilityService seatService =
+                    new SeatAvailabilityService(scheduleRepository, seatRepository, bookingSeatRepository, fixedClock);
+            // Seat map considers CANCELLED+CONFIRMED seat L4 AVAILABLE prior to reconciliation
+            SeatMapResponse beforeMap = seatService.getSeatMap(scheduleId);
+            assertThat(beforeMap.availableSeats()).isEqualTo(7);
+            assertThat(beforeMap.bookedSeats()).isEqualTo(1);
+
+            BookingDraftAttemptService fixedAttemptService = new BookingDraftAttemptService(
                     scheduleRepository, seatRepository, bookingRepository, passengerRepository,
                     bookingSeatRepository, bookingTokenService, entityManager, appProperties,
                     fixedClock, Duration.ofMinutes(15)
             );
             TransactionTemplate txTemplate = new TransactionTemplate(transactionManager);
 
-            // Reconcile expired L1 & cancelled L2 and hold both in one atomic transaction
+            // Reconcile expired L1, cancelled+HELD L2, and cancelled+CONFIRMED L4 in one atomic transaction
             BookingDraftService.DraftCreationResult created = txTemplate.execute(status ->
-                    fixedDraftService.createDraft(new CreateBookingDraftRequest(
+                    fixedAttemptService.createDraftAttempt(new CreateBookingDraftRequest(
                             scheduleId, "new@example.com", "+919111111111",
                             List.of(
                                     new PassengerSeatRequest(l1.getId(), "New One", 28, PassengerGender.FEMALE),
-                                    new PassengerSeatRequest(l2.getId(), "New Two", 31, PassengerGender.MALE)
+                                    new PassengerSeatRequest(l2.getId(), "New Two", 31, PassengerGender.MALE),
+                                    new PassengerSeatRequest(l4.getId(), "New Three", 29, PassengerGender.FEMALE)
                             )
                     ))
             );
@@ -815,13 +828,13 @@ class MySqlSchemaIntegrationTest {
             assertThat(created.plaintextToken()).hasSize(43);
             assertThat(created.response().status()).isEqualTo(BookingStatus.DRAFT);
             assertThat(created.response().expiresAtUtc()).isEqualTo(fixedNow.plus(15, ChronoUnit.MINUTES));
-            assertThat(created.response().totalAmountInr()).isEqualByComparingTo("1398.00");
+            assertThat(created.response().totalAmountInr()).isEqualByComparingTo("2097.00");
 
             String expectedHash = bookingTokenService.sha256Hex(created.plaintextToken());
             Booking persisted = bookingRepository.findByAccessTokenHash(expectedHash).orElseThrow();
             assertThat(persisted.getAccessTokenHash()).isEqualTo(expectedHash).isNotEqualTo(created.plaintextToken());
 
-            // Verify raw MySQL active_flag flipped to NULL on reconciled rows, stayed 1 on CONFIRMED
+            // Verify raw MySQL active_flag flipped to NULL on ALL reconciled rows (including CANCELLED+CONFIRMED), stayed 1 on CONFIRMED
             entityManager.clear();
             assertThat(bookingRepository.findById(bExp.getId()).orElseThrow().getStatus())
                     .isEqualTo(BookingStatus.EXPIRED);
@@ -829,25 +842,29 @@ class MySqlSchemaIntegrationTest {
                     .isNull();
             assertThat(jdbcTemplate.queryForObject("SELECT active_flag FROM booking_seats WHERE id = ?", Byte.class, bsCanc.getId()))
                     .isNull();
+            assertThat(jdbcTemplate.queryForObject("SELECT allocation_status FROM booking_seats WHERE id = ?", String.class, bsCancConf.getId()))
+                    .isEqualTo("RELEASED");
+            assertThat(jdbcTemplate.queryForObject("SELECT active_flag FROM booking_seats WHERE id = ?", Byte.class, bsCancConf.getId()))
+                    .isNull();
+            assertThat(jdbcTemplate.queryForObject("SELECT allocation_status FROM booking_seats WHERE id = ?", String.class, bsConf.getId()))
+                    .isEqualTo("CONFIRMED");
             assertThat(jdbcTemplate.queryForObject("SELECT active_flag FROM booking_seats WHERE id = ?", Byte.class, bsConf.getId()))
                     .isEqualTo((byte) 1);
 
             // Confirmed seat L3 cannot be held
             assertThatThrownBy(() -> txTemplate.execute(status ->
-                    fixedDraftService.createDraft(new CreateBookingDraftRequest(
+                    fixedAttemptService.createDraftAttempt(new CreateBookingDraftRequest(
                             scheduleId, "x@example.com", "+919222222222",
                             List.of(new PassengerSeatRequest(l3.getId(), "Conflict", 29, PassengerGender.MALE))
                     ))
             )).isInstanceOf(ConflictException.class)
                     .hasMessageContaining("L3");
 
-            // Seat map confirms L1=HELD, L2=HELD, L3=BOOKED, rest AVAILABLE
-            SeatAvailabilityService seatService =
-                    new SeatAvailabilityService(scheduleRepository, seatRepository, bookingSeatRepository, fixedClock);
+            // Seat map confirms L1, L2, L4 = HELD, L3 = BOOKED, rest AVAILABLE
             SeatMapResponse map = seatService.getSeatMap(scheduleId);
             assertThat(map.totalSeats()).isEqualTo(8);
-            assertThat(map.availableSeats()).isEqualTo(5);
-            assertThat(map.heldSeats()).isEqualTo(2);
+            assertThat(map.availableSeats()).isEqualTo(4);
+            assertThat(map.heldSeats()).isEqualTo(3);
             assertThat(map.bookedSeats()).isEqualTo(1);
         } finally {
             cleanupBookingsSince(beforeBookingIds, schedule);

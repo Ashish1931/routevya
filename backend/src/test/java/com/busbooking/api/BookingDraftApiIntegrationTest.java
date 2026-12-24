@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.busbooking.BusBookingApplication;
 import com.busbooking.controller.BookingController;
 import com.busbooking.entity.Booking;
 import com.busbooking.entity.BookingPassenger;
@@ -44,6 +45,7 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -56,13 +58,16 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.WebApplicationContext;
 
 @SpringBootTest
 @ActiveProfiles("test")
-@Transactional
 class BookingDraftApiIntegrationTest {
+
+    static {
+        // Mirror BusBookingApplication startup ordering so H2 committed DATE reads match UTC.
+        BusBookingApplication.ensureUtcDefaultTimezone();
+    }
 
     // 2027-01-05 19:00 UTC == 2027-01-06 00:30 IST
     private static final Instant FIXED_NOW_UTC = Instant.parse("2027-01-05T19:00:00Z");
@@ -101,16 +106,7 @@ class BookingDraftApiIntegrationTest {
     @BeforeEach
     void setUp() {
         mockMvc = MockMvcBuilders.webAppContextSetup(context).build();
-
-        bookingSeatRepository.deleteAll();
-        passengerRepository.deleteAll();
-        bookingRepository.deleteAll();
-        seatRepository.deleteAll();
-        scheduleRepository.deleteAll();
-        routeRepository.deleteAll();
-        busRepository.deleteAll();
-        operatorRepository.deleteAll();
-        cityRepository.deleteAll();
+        cleanAll();
 
         pnq = cityRepository.save(new City("PNQ", "Pune", "Maharashtra", true));
         bom = cityRepository.save(new City("BOM", "Mumbai", "Maharashtra", true));
@@ -241,7 +237,31 @@ class BookingDraftApiIntegrationTest {
         BookingSeat bsCnf = bookingSeatRepository.save(
                 new BookingSeat(confirmed, schedule, busA, a3, pCnf, new BigDecimal("699.00"), SeatAllocationStatus.CONFIRMED));
 
-        // Create new draft reusing L1 and L2 -> succeeds after reconciliation
+        // 4. CANCELLED booking with stale CONFIRMED allocation on L4 -> must be released
+        BookingPassenger pCanConf = passengerRepository.save(
+                new BookingPassenger(cancelled, "Cancelled Conf User", 31, PassengerGender.FEMALE));
+        BookingSeat bsCanConf = bookingSeatRepository.save(
+                new BookingSeat(cancelled, schedule, busA, a4, pCanConf, new BigDecimal("699.00"), SeatAllocationStatus.CONFIRMED));
+
+        // 5. EXPIRED booking with stale CONFIRMED allocation on U1 -> must be expired
+        Booking alreadyExpired = bookingRepository.save(new Booking(
+                "RV-OLD-EX2", "d".repeat(64), schedule, BookingStatus.EXPIRED,
+                "ex2@example.com", "+910000000004", new BigDecimal("699.00"),
+                FIXED_NOW_UTC.minus(40, ChronoUnit.MINUTES), FIXED_NOW_UTC.minus(25, ChronoUnit.MINUTES), true
+        ));
+        BookingPassenger pEx2 = passengerRepository.save(
+                new BookingPassenger(alreadyExpired, "Expired Conf User", 33, PassengerGender.OTHER));
+        BookingSeat bsEx2Conf = bookingSeatRepository.save(
+                new BookingSeat(alreadyExpired, schedule, busA, a5, pEx2, new BigDecimal("699.00"), SeatAllocationStatus.CONFIRMED));
+
+        // Seat map must consider L1, L2, L4, U1 AVAILABLE and L3 BOOKED before new booking
+        mockMvc.perform(get("/api/v1/schedules/{id}/seats", schedule.getId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.availableSeats", is(5)))
+                .andExpect(jsonPath("$.heldSeats", is(0)))
+                .andExpect(jsonPath("$.bookedSeats", is(1)));
+
+        // Create new draft reusing L1, L2, L4, U1 -> succeeds after reconciliation
         String reusePayload = """
                 {
                   "scheduleId": %d,
@@ -249,16 +269,18 @@ class BookingDraftApiIntegrationTest {
                   "contactPhone": "+919111111111",
                   "passengers": [
                     { "seatId": %d, "fullName": "New One", "age": 25, "gender": "MALE" },
-                    { "seatId": %d, "fullName": "New Two", "age": 27, "gender": "FEMALE" }
+                    { "seatId": %d, "fullName": "New Two", "age": 27, "gender": "FEMALE" },
+                    { "seatId": %d, "fullName": "New Three", "age": 29, "gender": "MALE" },
+                    { "seatId": %d, "fullName": "New Four", "age": 30, "gender": "FEMALE" }
                   ]
                 }
-                """.formatted(schedule.getId(), a1.getId(), a2.getId());
+                """.formatted(schedule.getId(), a1.getId(), a2.getId(), a4.getId(), a5.getId());
 
         mockMvc.perform(post("/api/v1/bookings/drafts")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(reusePayload))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.seats[*].seatCode", contains("L1", "L2")));
+                .andExpect(jsonPath("$.seats[*].seatCode", contains("L1", "L2", "L4", "U1")));
 
         // Verify stale rows transitioned correctly and CONFIRMED row stayed untouched
         assertThat(bookingRepository.findById(expiredDraft.getId()).orElseThrow().getStatus())
@@ -267,6 +289,10 @@ class BookingDraftApiIntegrationTest {
                 .isEqualTo(SeatAllocationStatus.EXPIRED);
         assertThat(bookingSeatRepository.findById(bsCan.getId()).orElseThrow().getAllocationStatus())
                 .isEqualTo(SeatAllocationStatus.RELEASED);
+        assertThat(bookingSeatRepository.findById(bsCanConf.getId()).orElseThrow().getAllocationStatus())
+                .isEqualTo(SeatAllocationStatus.RELEASED);
+        assertThat(bookingSeatRepository.findById(bsEx2Conf.getId()).orElseThrow().getAllocationStatus())
+                .isEqualTo(SeatAllocationStatus.EXPIRED);
         assertThat(bookingRepository.findById(confirmed.getId()).orElseThrow().getStatus())
                 .isEqualTo(BookingStatus.CONFIRMED);
         assertThat(bookingSeatRepository.findById(bsCnf.getId()).orElseThrow().getAllocationStatus())
@@ -375,6 +401,23 @@ class BookingDraftApiIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(badBody))
                 .andExpect(status().isBadRequest());
+    }
+
+    @AfterEach
+    void tearDown() {
+        cleanAll();
+    }
+
+    private void cleanAll() {
+        bookingSeatRepository.deleteAll();
+        passengerRepository.deleteAll();
+        bookingRepository.deleteAll();
+        seatRepository.deleteAll();
+        scheduleRepository.deleteAll();
+        routeRepository.deleteAll();
+        busRepository.deleteAll();
+        operatorRepository.deleteAll();
+        cityRepository.deleteAll();
     }
 
     private String singleSeatPayload(Long scheduleId, Long seatId) {
