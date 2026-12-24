@@ -2,6 +2,22 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.4.0-alpha] - 2026-12-24 — Phase 3B Bus Search & Discovery APIs
+
+### Added
+- Four read-only discovery/search REST endpoints (`CityController`, `RouteController`, `BusController`):
+  - `GET /api/v1/cities?q=` (active cities, trimmed case-insensitive prefix match with escaped `LIKE` wildcards, ordered by `name, code`).
+  - `GET /api/v1/routes?origin=&destination=` (directed active routes with active cities, `EntityGraph` fetch, `400` on unknown/inactive supplied city codes).
+  - `GET /api/v1/buses/search` (required `origin`, `destination`, IST `date`; optional `busType`, inclusive `maxFare`, allowlisted `sort`, validated `page`/`size` `1..50`; excludes past departures via injected UTC `Clock` and cancelled schedules; `JOIN FETCH` + explicit `countQuery`; dedicated `BusSearchResponse` DTO).
+  - `GET /api/v1/buses/{id}` (`BusDetailsDto` with operator & parsed amenities, `404` when absent, no booking/passenger data).
+- Typed Java record DTOs (`CityDto`, `RouteDto`, `BusSearchResultDto`, `BusSearchResponse`, `BusDetailsDto`), `AmenitiesParser` (Jackson 3 safe parsing), `BadRequestException`, and `ResourceNotFoundException`.
+- Comprehensive tests: `AmenitiesParserTest`, `BusDiscoveryApiIntegrationTest` (fixed IST/UTC midnight-straddling `Clock`), and extended real MySQL 8.4 query checks in `MySqlSchemaIntegrationTest`.
+
+### Changed
+- Extended existing `CityRepository`, `BusRouteRepository`, `BusScheduleRepository`, and `BusRepository` (no duplicates, no schema/migration changes; `V1` and `V2` untouched).
+- Extended `GlobalExceptionHandler` for `400`/`404`/missing/type-mismatch/constraint errors while preserving safe generic `500` responses.
+- Updated `docs/API_DOCUMENTATION.md`, `docs/TESTING.md`, `docs/PHASE_3_DESIGN.md`, and `README.md`.
+
 ## [0.3.0-alpha] - 2026-12-23 — Phase 3A Database Foundation
 
 ### Fixed (PR #2 Review)

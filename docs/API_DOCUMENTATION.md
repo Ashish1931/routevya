@@ -4,46 +4,133 @@ Interactive OpenAPI documentation is available when the backend is running:
 - OpenAPI JSON: `GET /api-docs`
 - Swagger UI: `/swagger-ui.html`
 
-## Implemented Endpoints (Phase 1)
+## Consistent Error Format
 
-### `GET /api/v1/health`
+Validation/parameter errors (`400`), missing resources (`404`), and unexpected errors (`500`) return:
 
-Checks application status and performs a live JDBC `Connection.isValid(2)` check against the configured database without exposing credentials, JDBC URLs, or internal stack traces.
-
-**200 OK (database reachable):**
 ```json
 {
-  "status": "UP",
-  "service": "Routevya",
-  "dataMode": "SAMPLE",
-  "database": {
-    "status": "UP",
-    "product": "MySQL"
-  },
-  "timestamp": "2026-12-20T09:00:00Z"
+  "timestamp": "2026-12-24T06:30:00Z",
+  "status": 400,
+  "error": "Bad Request",
+  "message": "Origin and destination cities must be different."
 }
 ```
 
-**503 Service Unavailable (database unreachable):**
+Field/constraint violations include an optional `"details"` map. Unexpected server errors always return a safe generic message without stack traces, SQL, or credentials.
+
+---
+
+## Implemented Endpoints
+
+### 1. `GET /api/v1/health` *(Phase 1)*
+
+Checks application status and live JDBC `Connection.isValid(2)` connectivity without exposing credentials, JDBC URLs, or stack traces. Returns `200 OK` when `UP`, `503 Service Unavailable` when `DEGRADED`.
+
+### 2. `GET /api/v1/cities` *(Phase 3B)*
+
+Lists active cities ordered by `name ASC, code ASC`.
+
+- **Optional query parameter:** `q` — trimmed, case-insensitive prefix match against city `name` or `code` (SQL `LIKE` wildcards `%`, `_`, `\` are escaped literally).
+
+**Example:** `GET /api/v1/cities?q=pu` → `200 OK`
+```json
+[
+  {
+    "code": "PNQ",
+    "name": "Pune",
+    "state": "Maharashtra"
+  }
+]
+```
+
+### 3. `GET /api/v1/routes` *(Phase 3B)*
+
+Lists active directed routes where both origin and destination cities are active, sorted by origin city name then destination city name. Reverse corridors are separate routes.
+
+- **Optional query parameters:** `origin`, `destination` (city codes, case-insensitive). Unknown or inactive supplied city codes return `400 Bad Request`. Valid filters with no matching route return `200 OK` with `[]`.
+
+**Example:** `GET /api/v1/routes?origin=PNQ&destination=BOM` → `200 OK`
+```json
+[
+  {
+    "id": 1,
+    "origin": { "code": "PNQ", "name": "Pune", "state": "Maharashtra" },
+    "destination": { "code": "BOM", "name": "Mumbai", "state": "Maharashtra" },
+    "approxDistanceKm": 150,
+    "approxDurationMinutes": 210,
+    "isSample": true
+  }
+]
+```
+
+### 4. `GET /api/v1/buses/search` *(Phase 3B)*
+
+Searches future `SCHEDULED` departures matching an exact `Asia/Kolkata` `service_date` on active routes and active cities.
+
+- **Required:** `origin`, `destination` (distinct active city codes), `date` (`YYYY-MM-DD`, today or future in `Asia/Kolkata`).
+- **Optional:**
+  - `busType`: `AC_SLEEPER` | `NON_AC_SLEEPER` | `AC_SEATER` | `NON_AC_SEATER`
+  - `maxFare`: inclusive maximum against `baseFareInr` (`>= 0`)
+  - `sort`: `departure_asc` (default) | `fare_asc` | `fare_desc` (validated against explicit allowlist; deterministic secondary sort by `departureAtUtc`, `id`)
+  - `page`: default `0` (`>= 0`)
+  - `size`: default `20` (`1..50`)
+
+> **Transparency note:** `totalSeats` is **physical bus capacity**, not available seats. `baseFareInr` is the schedule's base fare, not a final seat-specific fare. Records marked `isSample: true` are synthetic development data.
+
+**Example:** `GET /api/v1/buses/search?origin=PNQ&destination=BOM&date=2026-12-28&busType=AC_SLEEPER&maxFare=800&sort=fare_asc&page=0&size=20` → `200 OK`
 ```json
 {
-  "status": "DEGRADED",
-  "service": "Routevya",
-  "dataMode": "SAMPLE",
-  "database": {
-    "status": "DOWN",
-    "product": "unavailable"
-  },
-  "timestamp": "2026-12-20T09:00:00Z"
+  "results": [
+    {
+      "scheduleId": 1,
+      "busId": 1,
+      "origin": { "code": "PNQ", "name": "Pune", "state": "Maharashtra" },
+      "destination": { "code": "BOM", "name": "Mumbai", "state": "Maharashtra" },
+      "operatorName": "Routevya Demo Express",
+      "busModel": "Demo AC Sleeper Coach",
+      "busType": "AC_SLEEPER",
+      "totalSeats": 8,
+      "amenities": ["AC", "Reading Light", "Charging Point"],
+      "serviceDate": "2026-12-28",
+      "departureAtUtc": "2026-12-28T01:30:00Z",
+      "arrivalAtUtc": "2026-12-28T05:00:00Z",
+      "displayTimezone": "Asia/Kolkata",
+      "durationMinutes": 210,
+      "baseFareInr": 699.00,
+      "isSample": true
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "first": true,
+  "last": true
 }
 ```
 
-## Planned Endpoints (Phase 3)
+### 5. `GET /api/v1/buses/{id}` *(Phase 3B)*
 
-- `GET /api/v1/cities`
-- `GET /api/v1/routes`
-- `GET /api/v1/buses/search`
-- `GET /api/v1/buses/{id}`
-- `GET /api/v1/schedules/{id}/seats`
-- `POST /api/v1/bookings/drafts`
-- `GET /api/v1/bookings/{id}`
+Returns public bus details with structured amenities and operator name (`totalSeats` = physical capacity only). Returns `404 Not Found` if the bus does not exist, `400 Bad Request` for non-numeric IDs. Never exposes booking records, passenger details, or tokens.
+
+**Example:** `GET /api/v1/buses/1` → `200 OK`
+```json
+{
+  "id": 1,
+  "modelName": "Demo AC Sleeper Coach",
+  "busType": "AC_SLEEPER",
+  "totalSeats": 8,
+  "amenities": ["AC", "Reading Light", "Charging Point"],
+  "operatorName": "Routevya Demo Express",
+  "isSample": true
+}
+```
+
+---
+
+## Planned Endpoints (Later Milestones)
+
+- `GET /api/v1/schedules/{id}/seats` *(Phase 3C)*
+- `POST /api/v1/bookings/drafts` *(Phase 3D)*
+- `GET /api/v1/bookings/current` with `X-Booking-Token` header *(Phase 3D)*

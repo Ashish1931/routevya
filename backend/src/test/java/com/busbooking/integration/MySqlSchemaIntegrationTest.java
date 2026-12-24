@@ -14,6 +14,7 @@ import com.busbooking.entity.BusSchedule;
 import com.busbooking.entity.City;
 import com.busbooking.entity.Seat;
 import com.busbooking.entity.enums.BookingStatus;
+import com.busbooking.entity.enums.BusType;
 import com.busbooking.entity.enums.PassengerGender;
 import com.busbooking.entity.enums.ScheduleStatus;
 import com.busbooking.entity.enums.SeatAllocationStatus;
@@ -45,6 +46,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -398,5 +402,39 @@ class MySqlSchemaIntegrationTest {
     private int countTable(String table) {
         Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class);
         return count == null ? 0 : count;
+    }
+
+    @Test
+    void phase3BDiscoveryAndSearchQueriesRunCleanlyOnMySql84() {
+        // City prefix query including wildcard escaping
+        assertThat(cityRepository.findActiveByNameOrCodePrefix("pu"))
+                .extracting(City::getCode)
+                .containsExactly("PNQ");
+        assertThat(cityRepository.findActiveByNameOrCodePrefix("\\%")).isEmpty();
+
+        // Directed route query with EntityGraph
+        assertThat(routeRepository.findActiveRoutes("PNQ", "BOM")).hasSize(1);
+        assertThat(routeRepository.findActiveRoutes("BOM", "PNQ")).hasSize(1);
+
+        // Bus details EntityGraph query
+        Bus seededBus = busRepository.findByRegistrationCode("SAMPLE-BUS-001").orElseThrow();
+        assertThat(busRepository.findWithOperatorById(seededBus.getId()))
+                .get()
+                .extracting(b -> b.getOperator().getName())
+                .isEqualTo("Routevya Demo Express");
+
+        // Paginated JOIN FETCH schedule search query with Sort + explicit countQuery
+        Page<BusSchedule> page = scheduleRepository.searchScheduled(
+                "PNQ",
+                "BOM",
+                LocalDate.of(2026, 12, 28),
+                Instant.parse("2026-12-27T00:00:00Z"),
+                BusType.AC_SLEEPER,
+                new BigDecimal("800.00"),
+                PageRequest.of(0, 10, Sort.by(Sort.Order.asc("baseFareInr"), Sort.Order.asc("departureAtUtc"), Sort.Order.asc("id")))
+        );
+        assertThat(page.getTotalElements()).isEqualTo(1L);
+        assertThat(page.getContent().get(0).getBus().getOperator().getName()).isEqualTo("Routevya Demo Express");
+        assertThat(page.getContent().get(0).getBaseFareInr()).isEqualByComparingTo("699.00");
     }
 }

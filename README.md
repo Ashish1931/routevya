@@ -8,12 +8,11 @@ Repository: [https://github.com/Ashish1931/routevya](https://github.com/Ashish19
 
 ## Current Phase
 
-**Phase 3A — Database Foundation** (branch `feature/phase-3a-database-foundation`, targeting `development` after PR #1 merged):
-- Flyway `V2__create_booking_schema.sql` (9 MySQL 8.4 tables with composite integrity constraints, UTC `DATETIME(3)`, and stored generated `active_flag`).
-- 9 JPA entities, 7 enums, 9 repositories, and authoritative UTC `Clock` (`TimeConfig`).
-- Dev-only sample seed data (`db/seed/R__seed_dev_sample_data.sql`) activated only by `SPRING_PROFILES_ACTIVE=dev`.
-- Real MySQL 8.4 integration tests (`MySqlSchemaIntegrationTest`) and GitHub Actions `mysql-integration` CI job.
-- No REST search/booking controllers, token services, payments, or frontend booking integration yet (deferred to Phases 3B–3E).
+**Phase 3B — Bus Search & Discovery APIs** (branch `feature/phase-3b-bus-search-api`, targeting `development` after Phase 3A merged at `8942c53`):
+- Implemented read-only endpoints: `GET /api/v1/cities`, `GET /api/v1/routes`, `GET /api/v1/buses/search`, and `GET /api/v1/buses/{id}` (plus existing `GET /api/v1/health`).
+- Dev-only sample seed data (`db/seed/R__seed_dev_sample_data.sql`) activated only by `SPRING_PROFILES_ACTIVE=dev` (`isSample: true`).
+- Phase 3A database foundation (9 MySQL 8.4 tables, composite FKs, generated active flags, UTC `Clock`, real MySQL 8.4 CI) is merged in `development`.
+- Seat availability maps, booking drafts, opaque tokens, payments, agentic integration, and frontend API wiring are deferred to later milestones.
 
 ## Repository Structure
 
