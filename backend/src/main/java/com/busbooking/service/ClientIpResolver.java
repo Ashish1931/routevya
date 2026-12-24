@@ -116,6 +116,11 @@ public class ClientIpResolver {
      * are normalized to their 4-byte IPv4 representation.
      */
     static byte[] parseNumericIpBytes(String raw) {
+        ParsedIp parsed = parseNumericIp(raw);
+        return parsed == null ? null : parsed.normalizedBytes();
+    }
+
+    private static ParsedIp parseNumericIp(String raw) {
         if (raw == null) {
             return null;
         }
@@ -136,7 +141,8 @@ public class ClientIpResolver {
         if (candidate.indexOf(':') >= 0) {
             return parseIpv6Literal(candidate);
         }
-        return parseIpv4Literal(candidate);
+        byte[] ipv4 = parseIpv4Literal(candidate);
+        return ipv4 == null ? null : new ParsedIp(ipv4, false);
     }
 
     private static byte[] parseIpv4Literal(String s) {
@@ -168,7 +174,7 @@ public class ClientIpResolver {
         return bytes;
     }
 
-    private static byte[] parseIpv6Literal(String s) {
+    private static ParsedIp parseIpv6Literal(String s) {
         // Validate allowed characters strictly so InetAddress never falls back to DNS.
         for (int i = 0; i < s.length(); i++) {
             char ch = s.charAt(i);
@@ -246,14 +252,16 @@ public class ClientIpResolver {
             System.arraycopy(trailingIpv4, 0, bytes, 12, 4);
         }
 
-        // Normalize IPv4-mapped IPv6 (::ffff:a.b.c.d) to 4-byte IPv4.
+        // Normalize IPv4-mapped IPv6 (::ffff:a.b.c.d / ::ffff:xxxx:xxxx) to 4-byte IPv4.
         if (isIpv4MappedIpv6(bytes)) {
             byte[] ipv4 = new byte[4];
             System.arraycopy(bytes, 12, ipv4, 0, 4);
-            return ipv4;
+            return new ParsedIp(ipv4, true);
         }
-        return bytes;
+        return new ParsedIp(bytes, false);
     }
+
+    private record ParsedIp(byte[] normalizedBytes, boolean ipv4MappedIpv6) {}
 
     private static int parseHextet(String part) {
         if (part.isEmpty() || part.length() > 4) {
@@ -278,24 +286,40 @@ public class ClientIpResolver {
         static IpCidr parse(String raw) {
             int slash = raw.indexOf('/');
             String ipPart = slash >= 0 ? raw.substring(0, slash).trim() : raw;
-            byte[] ipBytes = parseNumericIpBytes(ipPart);
-            if (ipBytes == null) {
+            ParsedIp parsed = parseNumericIp(ipPart);
+            if (parsed == null) {
                 throw new IllegalArgumentException("Invalid trusted proxy IP/CIDR entry: " + raw);
             }
-            int maxBits = ipBytes.length * 8;
-            int prefixBits = maxBits;
-            if (slash >= 0) {
-                String bitsPart = raw.substring(slash + 1).trim();
-                try {
-                    prefixBits = Integer.parseInt(bitsPart);
-                } catch (NumberFormatException ex) {
-                    throw new IllegalArgumentException("Invalid CIDR prefix length in entry: " + raw, ex);
-                }
-                if (prefixBits < 0 || prefixBits > maxBits) {
-                    throw new IllegalArgumentException("CIDR prefix length out of range for entry: " + raw);
-                }
+            byte[] ipBytes = parsed.normalizedBytes();
+            if (slash < 0) {
+                return new IpCidr(ipBytes, ipBytes.length * 8);
             }
-            return new IpCidr(ipBytes, prefixBits);
+
+            String bitsPart = raw.substring(slash + 1).trim();
+            int rawPrefixBits;
+            try {
+                rawPrefixBits = Integer.parseInt(bitsPart);
+            } catch (NumberFormatException ex) {
+                throw new IllegalArgumentException("Invalid CIDR prefix length in entry: " + raw, ex);
+            }
+
+            if (parsed.ipv4MappedIpv6()) {
+                // RFC 4291 maps IPv4 into bits 96..127 of an IPv4-mapped IPv6 prefix.
+                // Reject /0../95 explicitly so entries like ::ffff:10.0.0.0/24 are never
+                // silently misinterpreted as IPv4 /24.
+                if (rawPrefixBits < 96 || rawPrefixBits > 128) {
+                    throw new IllegalArgumentException(
+                            "IPv4-mapped IPv6 CIDR prefix length must be between 96 and 128: " + raw
+                    );
+                }
+                return new IpCidr(ipBytes, rawPrefixBits - 96);
+            }
+
+            int maxBits = ipBytes.length * 8;
+            if (rawPrefixBits < 0 || rawPrefixBits > maxBits) {
+                throw new IllegalArgumentException("CIDR prefix length out of range for entry: " + raw);
+            }
+            return new IpCidr(ipBytes, rawPrefixBits);
         }
 
         boolean matches(byte[] candidate) {

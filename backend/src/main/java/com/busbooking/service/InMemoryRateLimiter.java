@@ -4,7 +4,6 @@ import com.busbooking.config.RateLimitProperties;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -17,9 +16,10 @@ import org.springframework.stereotype.Component;
  *
  * <p><strong>Scope:</strong> Applies per JVM process only (not distributed across
  * multiple replicas). When an endpoint map reaches {@code maxTrackedClients},
- * expired entries are evicted first; if the map is still at capacity under a flood
- * of distinct IPs, the oldest active entry is evicted to keep heap usage strictly
- * bounded.</p>
+ * expired entries are reclaimed first. Active rate-limit entries are <strong>never</strong>
+ * evicted to admit new IPs; instead, untracked IPs fail safely with {@code 429}
+ * ({@code Retry-After} derived from the earliest active window expiration) so
+ * high-cardinality IP churn cannot reset existing clients' limits.</p>
  */
 @Component
 public class InMemoryRateLimiter {
@@ -56,6 +56,8 @@ public class InMemoryRateLimiter {
         private final int maxRequests;
         private final Duration window;
         private final ConcurrentHashMap<String, WindowEntry> entries = new ConcurrentHashMap<>();
+        // Conservative lower bound on active window expirations for O(1) full-capacity rejections.
+        private Instant earliestWindowEnd;
 
         private BucketState(RateLimitProperties.EndpointLimit limit) {
             this.maxRequests = limit.maxRequests();
@@ -66,23 +68,33 @@ public class InMemoryRateLimiter {
             WindowEntry existing = entries.get(key);
             if (existing == null) {
                 if (entries.size() >= maxTrackedClients) {
-                    evictExpiredOrOldest(now, maxTrackedClients);
+                    // Fast path: if no tracked window has expired yet, reject immediately in O(1).
+                    if (earliestWindowEnd != null && now.isBefore(earliestWindowEnd)) {
+                        return blockedDecision(now, earliestWindowEnd);
+                    }
+                    evictExpired(now);
+                    if (entries.size() >= maxTrackedClients) {
+                        Instant retryUntil = earliestWindowEnd != null ? earliestWindowEnd : now.plus(window);
+                        return blockedDecision(now, retryUntil);
+                    }
                 }
+                Instant newWindowEnd = now.plus(window);
                 entries.put(key, new WindowEntry(now, 1));
+                updateEarliestWindowEnd(newWindowEnd);
                 return new RateLimitDecision(true, 0L, Math.max(0, maxRequests - 1));
             }
 
             Instant windowEnd = existing.windowStart.plus(window);
             if (!now.isBefore(windowEnd)) {
                 // Window expired: start a fresh window for this client.
+                Instant newWindowEnd = now.plus(window);
                 entries.put(key, new WindowEntry(now, 1));
+                updateEarliestWindowEnd(newWindowEnd);
                 return new RateLimitDecision(true, 0L, Math.max(0, maxRequests - 1));
             }
 
             if (existing.count >= maxRequests) {
-                long remainingMillis = Math.max(1L, Duration.between(now, windowEnd).toMillis());
-                long retryAfterSeconds = (remainingMillis + 999L) / 1000L;
-                return new RateLimitDecision(false, retryAfterSeconds, 0);
+                return blockedDecision(now, windowEnd);
             }
 
             int nextCount = existing.count + 1;
@@ -90,24 +102,31 @@ public class InMemoryRateLimiter {
             return new RateLimitDecision(true, 0L, Math.max(0, maxRequests - nextCount));
         }
 
-        private void evictExpiredOrOldest(Instant now, int maxTrackedClients) {
+        private void evictExpired(Instant now) {
+            Instant nextEarliest = null;
             Iterator<Map.Entry<String, WindowEntry>> iterator = entries.entrySet().iterator();
             while (iterator.hasNext()) {
                 Map.Entry<String, WindowEntry> entry = iterator.next();
-                if (!now.isBefore(entry.getValue().windowStart.plus(window))) {
+                Instant entryEnd = entry.getValue().windowStart.plus(window);
+                if (!now.isBefore(entryEnd)) {
                     iterator.remove();
+                } else if (nextEarliest == null || entryEnd.isBefore(nextEarliest)) {
+                    nextEarliest = entryEnd;
                 }
             }
-            while (entries.size() >= maxTrackedClients) {
-                String oldestKey = entries.entrySet().stream()
-                        .min(Comparator.comparing(e -> e.getValue().windowStart))
-                        .map(Map.Entry::getKey)
-                        .orElse(null);
-                if (oldestKey == null) {
-                    break;
-                }
-                entries.remove(oldestKey);
+            earliestWindowEnd = nextEarliest;
+        }
+
+        private void updateEarliestWindowEnd(Instant candidateEnd) {
+            if (earliestWindowEnd == null || candidateEnd.isBefore(earliestWindowEnd)) {
+                earliestWindowEnd = candidateEnd;
             }
+        }
+
+        private static RateLimitDecision blockedDecision(Instant now, Instant retryUntil) {
+            long remainingMillis = Math.max(1L, Duration.between(now, retryUntil).toMillis());
+            long retryAfterSeconds = (remainingMillis + 999L) / 1000L;
+            return new RateLimitDecision(false, retryAfterSeconds, 0);
         }
     }
 
