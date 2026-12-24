@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.busbooking.BusBookingApplication;
 import com.busbooking.config.AppProperties;
 import com.busbooking.config.TimeConfig;
+import com.busbooking.dto.BookingDraftDetailsResponse;
+import com.busbooking.dto.BookingDraftDetailsSeatDto;
 import com.busbooking.dto.CreateBookingDraftRequest;
 import com.busbooking.dto.PassengerSeatRequest;
 import com.busbooking.dto.SeatAvailabilityStatus;
@@ -28,6 +30,8 @@ import com.busbooking.entity.enums.SeatAllocationStatus;
 import com.busbooking.entity.enums.SeatDeck;
 import com.busbooking.entity.enums.SeatType;
 import com.busbooking.exception.ConflictException;
+import com.busbooking.exception.GoneException;
+import com.busbooking.exception.ResourceNotFoundException;
 import com.busbooking.repository.BookingPassengerRepository;
 import com.busbooking.repository.BookingRepository;
 import com.busbooking.repository.BookingSeatRepository;
@@ -39,6 +43,7 @@ import com.busbooking.repository.CityRepository;
 import com.busbooking.repository.SeatRepository;
 import com.busbooking.service.BookingDraftAttemptService;
 import com.busbooking.service.BookingDraftService;
+import com.busbooking.service.BookingRetrievalService;
 import com.busbooking.service.BookingTokenService;
 import com.busbooking.service.DevSampleScheduleRefresher;
 import com.busbooking.service.SeatAvailabilityService;
@@ -933,6 +938,105 @@ class MySqlSchemaIntegrationTest {
             assertThat(activeRows).isEqualTo(1);
         } finally {
             executor.shutdownNow();
+            cleanupBookingsSince(beforeBookingIds, schedule);
+        }
+    }
+
+    @Test
+    void bookingRetrievalLoadsActiveDraftMasksPiiAndNeverMutatesOnMySql84() {
+        Instant fixedNow = Instant.parse("2027-01-20T10:00:00Z");
+        Clock fixedClock = Clock.fixed(fixedNow, ZoneOffset.UTC);
+
+        BusRoute route = routeRepository.findByOriginCity_CodeAndDestinationCity_Code("PNQ", "BOM").orElseThrow();
+        Bus bus = busRepository.findByRegistrationCode("SAMPLE-BUS-001").orElseThrow();
+        Seat l1 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L1").orElseThrow();
+        Seat l2 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L2").orElseThrow();
+        Seat l3 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L3").orElseThrow();
+        Seat l4 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L4").orElseThrow();
+
+        BusSchedule schedule = null;
+        Set<Long> beforeBookingIds = bookingRepository.findAll().stream().map(Booking::getId).collect(Collectors.toSet());
+
+        try {
+            schedule = scheduleRepository.saveAndFlush(new BusSchedule(
+                    route, bus, LocalDate.of(2027, 4, 1),
+                    Instant.parse("2027-04-01T01:30:00Z"),
+                    Instant.parse("2027-04-01T05:00:00Z"),
+                    new BigDecimal("699.00"), ScheduleStatus.SCHEDULED, true
+            ));
+
+            String activeToken = bookingTokenService.generateAccessToken();
+            Booking active = bookingRepository.saveAndFlush(new Booking(
+                    "RV-3E-ACT", bookingTokenService.sha256Hex(activeToken), schedule, BookingStatus.DRAFT,
+                    "asha.mysql@example.com", "+919876501234", new BigDecimal("1398.00"),
+                    fixedNow, fixedNow.plus(15, ChronoUnit.MINUTES), true
+            ));
+            BookingPassenger p1 = passengerRepository.saveAndFlush(new BookingPassenger(active, "Asha MySQL", 29, PassengerGender.FEMALE));
+            BookingPassenger p2 = passengerRepository.saveAndFlush(new BookingPassenger(active, "Rohan MySQL", 31, PassengerGender.MALE));
+            bookingSeatRepository.saveAndFlush(new BookingSeat(active, schedule, bus, l1, p1, new BigDecimal("699.00"), SeatAllocationStatus.HELD));
+            bookingSeatRepository.saveAndFlush(new BookingSeat(active, schedule, bus, l2, p2, new BigDecimal("699.00"), SeatAllocationStatus.HELD));
+
+            String expiredToken = bookingTokenService.generateAccessToken();
+            Booking expDraft = bookingRepository.saveAndFlush(new Booking(
+                    "RV-3E-EXP", bookingTokenService.sha256Hex(expiredToken), schedule, BookingStatus.DRAFT,
+                    "exp@example.com", "+919000000001", new BigDecimal("699.00"),
+                    fixedNow.minus(15, ChronoUnit.MINUTES), fixedNow, true
+            ));
+            BookingPassenger pExp = passengerRepository.saveAndFlush(new BookingPassenger(expDraft, "Exp MySQL", 25, PassengerGender.OTHER));
+            BookingSeat bsExp = bookingSeatRepository.saveAndFlush(new BookingSeat(expDraft, schedule, bus, l3, pExp, new BigDecimal("699.00"), SeatAllocationStatus.HELD));
+
+            String cancelledToken = bookingTokenService.generateAccessToken();
+            Booking cancelled = bookingRepository.saveAndFlush(new Booking(
+                    "RV-3E-CAN", bookingTokenService.sha256Hex(cancelledToken), schedule, BookingStatus.CANCELLED,
+                    "can@example.com", "+919000000002", new BigDecimal("699.00"),
+                    fixedNow.minus(10, ChronoUnit.MINUTES), fixedNow.plus(5, ChronoUnit.MINUTES), true
+            ));
+            BookingPassenger pCan = passengerRepository.saveAndFlush(new BookingPassenger(cancelled, "Can MySQL", 26, PassengerGender.MALE));
+            bookingSeatRepository.saveAndFlush(new BookingSeat(cancelled, schedule, bus, l4, pCan, new BigDecimal("699.00"), SeatAllocationStatus.RELEASED));
+
+            // Clear persistence context to prove eager fetch avoids LazyInitializationException on MySQL 8.4
+            entityManager.clear();
+
+            BookingRetrievalService retrievalService = new BookingRetrievalService(
+                    bookingRepository, bookingSeatRepository, bookingTokenService, appProperties, fixedClock
+            );
+
+            TransactionTemplate readOnlyTx = new TransactionTemplate(transactionManager);
+            readOnlyTx.setReadOnly(true);
+
+            BookingDraftDetailsResponse details = readOnlyTx.execute(
+                    s -> retrievalService.getCurrentDraft(activeToken)
+            );
+            assertThat(details).isNotNull();
+            assertThat(details.displayCode()).isEqualTo("RV-3E-ACT");
+            assertThat(details.status()).isEqualTo(BookingStatus.DRAFT);
+            assertThat(details.contactEmailMasked()).isEqualTo("a***@example.com");
+            assertThat(details.contactPhoneMasked()).isEqualTo("******1234");
+            assertThat(details.holdDurationSeconds()).isEqualTo(900L);
+            assertThat(details.seats()).extracting(BookingDraftDetailsSeatDto::seatCode).containsExactly("L1", "L2");
+            assertThat(details.seats()).extracting(BookingDraftDetailsSeatDto::passengerName)
+                    .containsExactly("Asha MySQL", "Rohan MySQL");
+
+            // Expired draft boundary -> 410 BOOKING_DRAFT_EXPIRED and ZERO DB mutation
+            assertThatThrownBy(() -> readOnlyTx.execute(s -> retrievalService.getCurrentDraft(expiredToken)))
+                    .isInstanceOf(GoneException.class)
+                    .satisfies(ex -> assertThat(((GoneException) ex).getCode()).isEqualTo("BOOKING_DRAFT_EXPIRED"));
+            assertThat(jdbcTemplate.queryForObject("SELECT status FROM bookings WHERE id = ?", String.class, expDraft.getId()))
+                    .isEqualTo("DRAFT");
+            assertThat(jdbcTemplate.queryForObject("SELECT allocation_status FROM booking_seats WHERE id = ?", String.class, bsExp.getId()))
+                    .isEqualTo("HELD");
+
+            // Cancelled -> 409 BOOKING_CANCELLED
+            assertThatThrownBy(() -> readOnlyTx.execute(s -> retrievalService.getCurrentDraft(cancelledToken)))
+                    .isInstanceOf(ConflictException.class)
+                    .satisfies(ex -> assertThat(((ConflictException) ex).getCode()).isEqualTo("BOOKING_CANCELLED"));
+
+            // Unknown valid token -> 404 BOOKING_NOT_FOUND
+            String unknown = bookingTokenService.generateAccessToken();
+            assertThatThrownBy(() -> readOnlyTx.execute(s -> retrievalService.getCurrentDraft(unknown)))
+                    .isInstanceOf(ResourceNotFoundException.class)
+                    .satisfies(ex -> assertThat(((ResourceNotFoundException) ex).getCode()).isEqualTo("BOOKING_NOT_FOUND"));
+        } finally {
             cleanupBookingsSince(beforeBookingIds, schedule);
         }
     }

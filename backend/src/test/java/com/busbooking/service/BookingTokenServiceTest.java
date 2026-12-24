@@ -35,4 +35,21 @@ class BookingTokenServiceTest {
         assertThatThrownBy(() -> service.sha256Hex(null)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> service.sha256Hex("   ")).isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void validatesAccessTokenFormatAndComparesHashesSafely() {
+        String valid = service.generateAccessToken();
+        assertThat(service.isValidAccessTokenFormat(valid)).isTrue();
+        assertThat(service.isValidAccessTokenFormat(null)).isFalse();
+        assertThat(service.isValidAccessTokenFormat("")).isFalse();
+        assertThat(service.isValidAccessTokenFormat("short-token")).isFalse();
+        assertThat(service.isValidAccessTokenFormat(valid + "a")).isFalse();
+        assertThat(service.isValidAccessTokenFormat(valid.substring(0, 42) + "=")).isFalse();
+
+        String hash = service.sha256Hex(valid);
+        assertThat(service.hashesEqual(hash, service.sha256Hex(valid))).isTrue();
+        assertThat(service.hashesEqual(hash, "0".repeat(64))).isFalse();
+        assertThat(service.hashesEqual(null, hash)).isFalse();
+        assertThat(service.hashesEqual(hash, null)).isFalse();
+    }
 }
