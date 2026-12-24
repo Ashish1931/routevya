@@ -4,9 +4,13 @@ import jakarta.validation.ConstraintViolationException;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
@@ -22,6 +26,16 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+    private final boolean prodProfile;
+
+    @Autowired
+    public GlobalExceptionHandler(Environment environment) {
+        this.prodProfile = environment != null && environment.acceptsProfiles(Profiles.of("prod"));
+    }
+
+    public GlobalExceptionHandler() {
+        this.prodProfile = false;
+    }
 
     @ExceptionHandler(BadRequestException.class)
     public ResponseEntity<Map<String, Object>> handleBadRequest(BadRequestException ex) {
@@ -153,13 +167,34 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleUnexpected(Exception ex) {
-        log.error("Unhandled server exception", ex);
-        return buildError(
-                HttpStatus.INTERNAL_SERVER_ERROR,
-                "Internal Server Error",
-                "An unexpected error occurred.",
-                null
-        );
+        String errorRef = UUID.randomUUID().toString();
+        if (prodProfile) {
+            // Avoid logging full exception objects, messages, or stack traces in production
+            // because nested JDBC errors can contain bound parameters, token hashes, or PII.
+            log.error(
+                    "Unhandled server exception [ref={}] type={} rootCauseType={}",
+                    errorRef,
+                    ex.getClass().getName(),
+                    rootCauseTypeName(ex)
+            );
+        } else {
+            log.error("Unhandled server exception [ref={}]", errorRef, ex);
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("timestamp", Instant.now().toString());
+        body.put("status", HttpStatus.INTERNAL_SERVER_ERROR.value());
+        body.put("error", "Internal Server Error");
+        body.put("message", "An unexpected error occurred.");
+        body.put("errorRef", errorRef);
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
+    }
+
+    private static String rootCauseTypeName(Throwable ex) {
+        Throwable current = ex;
+        while (current.getCause() != null && current.getCause() != current) {
+            current = current.getCause();
+        }
+        return current.getClass().getName();
     }
 
     private ResponseEntity<Map<String, Object>> buildError(
