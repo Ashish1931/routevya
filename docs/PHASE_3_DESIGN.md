@@ -1,6 +1,6 @@
 # Phase 3 Technical Design — Schema, APIs, Seat Safety & Testing
 
-> **Status:** Partially Implemented — **Phase 3A** (database schema, entities, repositories, dev seed, MySQL 8.4 CI) is merged into `development` (`8942c53`). **Phase 3B** (bus search & discovery REST APIs) is merged into `development` (`9d090f0`). **Phase 3C** (sample data refresh & read-only seat map API) is merged into `development` (`163e673`). **Phase 3D** (`POST /api/v1/bookings/drafts`, 15-minute `HELD` seat holds, stale-allocation reconciliation, `PESSIMISTIC_WRITE` schedule locking, and `X-Booking-Token` header-only CSPRNG delivery) is implemented on `feature/phase-3d-booking-draft-seat-holds`. **Later milestones** (draft retrieval `GET /api/v1/bookings/current`, confirmation, cancellation, payments, frontend integration) are **not implemented yet**.
+> **Status:** Partially Implemented — **Phase 3A** (database schema, entities, repositories, dev seed, MySQL 8.4 CI) is merged into `development` (`8942c53`). **Phase 3B** (bus search & discovery REST APIs) is merged into `development` (`9d090f0`). **Phase 3C** (sample data refresh & read-only seat map API) is merged into `development` (`163e673`). **Phase 3D** (`POST /api/v1/bookings/drafts`, 15-minute `HELD` seat holds, stale-allocation reconciliation for `HELD` & `CONFIRMED` on `EXPIRED`/`CANCELLED` bookings, lock-first `PESSIMISTIC_WRITE` schedule locking, bounded 3-attempt identifier collision retry via `REQUIRES_NEW`, and `X-Booking-Token` header-only CSPRNG delivery) is implemented on `feature/phase-3d-booking-draft-seat-holds`. **Deferred (not implemented yet):** draft retrieval (`GET /api/v1/bookings/current`), final confirmation, payments, cancellation workflows, frontend booking integration, and Agentic Web integration.
 
 ## Confirmed Decisions
 
@@ -268,24 +268,39 @@ All responses use typed Java record DTOs (never JPA entities). Errors return con
 }
 ```
 
-### Example Response: `201 Created` (Illustrative)
+### Example Response: `201 Created` (Matches `BookingDraftResponse`)
+
+Response headers:
+- `X-Booking-Token: <43-char-token>` *(returned once; never included in the JSON body, URLs, or logs)*
+- `Cache-Control: no-store`
 
 ```json
 {
   "displayCode": "RV-D-8F3K2P",
-  "accessToken": "<43-char-csprng-base64url-token-returned-once>",
   "status": "DRAFT",
   "dataMode": "SAMPLE",
+  "isSample": true,
   "scheduleId": 101,
+  "serviceDate": "2027-01-10",
   "displayTimezone": "Asia/Kolkata",
+  "departureAtUtc": "2027-01-10T01:30:00Z",
+  "arrivalAtUtc": "2027-01-10T05:00:00Z",
   "totalAmountInr": 650.00,
-  "createdAt": "2026-12-24T09:00:00Z",
-  "expiresAt": "2026-12-24T09:15:00Z",
+  "createdAtUtc": "2027-01-05T19:00:00Z",
+  "expiresAtUtc": "2027-01-05T19:15:00Z",
+  "holdDurationSeconds": 900,
   "seats": [
-    { "seatId": 12, "seatCode": "L4", "passengerName": "Asha Kulkarni", "fareInr": 650.00 }
+    {
+      "seatId": 12,
+      "seatCode": "L4",
+      "deck": "LOWER",
+      "seatType": "SLEEPER",
+      "passengerName": "Asha Kulkarni",
+      "fareInr": 650.00
+    }
   ],
   "confirmationRequired": true,
-  "note": "Booking draft only. Not confirmed and no payment processed. Store accessToken safely to retrieve this draft."
+  "note": "Booking draft only. Not confirmed and no payment processed. Store X-Booking-Token safely."
 }
 ```
 
@@ -322,21 +337,24 @@ All responses use typed Java record DTOs (never JPA entities). Errors return con
 
 ### Dual Defense (Locking + Unique Constraint)
 
-1. **Release expired drafts lazily** before allocation on the target schedule (plus periodic cleanup in a later phase):
-   - Mark `bookings` with `status = 'DRAFT' AND expires_at_utc <= UTC_TIMESTAMP(3)` as `EXPIRED`.
-   - Update linked `booking_seats` rows to `allocation_status = 'EXPIRED'`, which automatically updates the stored generated column `active_flag` to `NULL`.
-2. **Inside `@Transactional` (`READ_COMMITTED`):**
-   - Lock the target `bus_schedules` row with **`SELECT ... FOR UPDATE` (`LockModeType.PESSIMISTIC_WRITE`)**.
+1. **Inside `BookingDraftAttemptService.createDraftAttempt(...)` (`@Transactional(propagation = Propagation.REQUIRES_NEW)`):**
+   - Uses the database's default transaction isolation (MySQL 8.4 InnoDB `REPEATABLE READ` — isolation is **not** explicitly overridden to `READ_COMMITTED` in code).
+   - **Lock first (before any ordinary read):** Acquires an exclusive row lock on the target `bus_schedules` row via **`SELECT ... FOR UPDATE` (`LockModeType.PESSIMISTIC_WRITE`, `jakarta.persistence.lock.timeout = 5000`)** so no earlier read can establish a stale snapshot.
    - *(Consistent lock ordering: when locking multiple rows in future multi-schedule features, always lock in ascending primary-key order to prevent deadlocks.)*
-   - Re-check `schedule.status == 'SCHEDULED'`, verify all requested `seatIds` exist on `schedule.bus_id`, and check none have `booking_seats.active_flag = 1`.
-   - Insert `bookings` (`DRAFT`, `created_at_utc = now`, `expires_at_utc = now + app.booking.draft-hold-duration`), `booking_passengers`, and `booking_seats` (`HELD`).
-3. **Concurrent request timeline (Requests A & B both want Seat `12` on Schedule `101`):**
-   - `T1`: Transaction A acquires `PESSIMISTIC_WRITE` lock on `bus_schedules.id = 101`.
-   - `T2`: Transaction B hits `SELECT ... FOR UPDATE` on `bus_schedules.id = 101` and **waits** (bounded lock timeout).
+2. **Reconcile stale allocations lazily on the target schedule (inside the same locked transaction):**
+   - Mark `bookings` with `status = 'DRAFT' AND expires_at_utc <= nowUtc` as `EXPIRED` and flush.
+   - Load all stale active allocations (`HELD` or `CONFIRMED`) whose parent booking is `EXPIRED` or `CANCELLED`, transition them to `EXPIRED` (for `EXPIRED` bookings) or `RELEASED` (for `CANCELLED` bookings), and flush so MySQL updates stored generated `active_flag` and `active_passenger_flag` to `NULL`.
+   - Leave genuinely `CONFIRMED` bookings (`bookings.status = 'CONFIRMED'`) and active non-expired `DRAFT` holds untouched.
+3. **Validate & persist atomically:**
+   - Re-check `schedule.status == 'SCHEDULED'`, departure in the future, active route/cities, seat-layout consistency (`bus.totalSeats == physicalSeats.size()`), distinct `seatId` values belonging to `schedule.bus_id`, and fresh active allocations (`allocation_status IN ('HELD', 'CONFIRMED')`).
+   - Insert `bookings` (`DRAFT`, `created_at_utc = nowUtc`, `expires_at_utc = nowUtc + app.booking.draft-hold-duration`), `booking_passengers`, and `booking_seats` (`HELD`), then flush before returning the token.
+4. **Concurrent request timeline (Requests A & B both want Seat `12` on Schedule `101`):**
+   - `T1`: Transaction A acquires `PESSIMISTIC_WRITE` lock on `bus_schedules.id = 101` as its first query.
+   - `T2`: Transaction B hits `SELECT ... FOR UPDATE` on `bus_schedules.id = 101` and **waits** (bounded lock timeout `5000ms`).
    - `T3`: Transaction A validates Seat `12` is free, inserts `booking_seats (schedule_id=101, seat_id=12, allocation_status='HELD', active_flag=1)`, commits, and releases the lock → returns **`201 Created`**.
-   - `T4`: Transaction B acquires the lock, reads the freshly committed state under `READ_COMMITTED`, sees Seat `12` already has `active_flag = 1`, rolls back → returns **`409 Conflict`**.
-   - **Safety net:** Even if a competing write bypassed the schedule lock (e.g., manual script or bug), **`UNIQUE(schedule_id, seat_id, active_flag)`** rejects the second insert at the MySQL storage engine level; Spring maps `DataIntegrityViolationException` to **`409 Conflict`**.
-4. **Human confirmation boundary:** Phase 3 stops strictly at `DRAFT`. Confirmation and payment remain deferred.
+   - `T4`: Transaction B acquires the lock, performs fresh locking/current reads after Transaction A commits, sees Seat `12` already has an active `HELD` allocation, rolls back → returns **`409 Conflict`** (`SEAT_ALREADY_UNAVAILABLE` or `BOOKING_CONFLICT`).
+   - **Safety net:** Even if a competing write bypassed the schedule lock (e.g., manual script or bug), **`UNIQUE(schedule_id, seat_id, active_flag)`** rejects the second insert at the MySQL storage engine level; Spring maps `DataIntegrityViolationException` to **`409 Conflict`** (`BOOKING_CONFLICT`).
+5. **Human confirmation boundary:** Phase 3D stops strictly at `DRAFT`. Draft retrieval, final confirmation, payments, cancellation workflows, frontend booking wiring, and Agentic Web integration remain deferred.
 
 ### Phase 3D Stale-Allocation Reconciliation Requirement
 
@@ -367,20 +385,20 @@ Therefore, **Phase 3D booking-draft creation MUST:**
 2. **Entity & validation tests:** Bean Validation, date rules in `Asia/Kolkata`, duplicate `seatId` rejection, `1..6` passenger cap.
 3. **Repository & constraint tests (real MySQL 8.4):**
    - Cross-booking passenger assignment rejected by `fk_bseats_booking_passenger`.
-   - Duplicate seat for same passenger rejected by `uk_bseats_passenger`.
+   - Duplicate active seat for same passenger rejected by `uk_bseats_active_passenger`.
    - Wrong-bus seat rejected by `fk_bseats_seat_bus` / `fk_bseats_schedule_bus`.
    - Duplicate active seat rejected by `uk_bseats_active_seat`; expired seat (`active_flag = NULL`) can be re-held.
 4. **Time & expiry tests:** Fixed `Clock` testing boundary cases (`now == expiresAt - 1ms` still valid; `now == expiresAt` expired) regardless of host JVM timezone.
 5. **Service unit tests (Mockito):** Server-side fare calculation ignoring client values, expired-draft release, `409 Conflict` mapping.
-6. **Controller / API tests (`MockMvc`):** `200`/`201`/`400`/`404`/`409`, `X-Booking-Token` lookup, no numeric `id` in response, masked contact fields, no sensitive header logging.
-7. **Concurrency integration test (real MySQL 8.4):** Two concurrent threads calling `createDraft` for the same `(schedule_id, seat_id)` — assert **exactly one `201 Created`** and **exactly one `409 Conflict`**. (Can run via a `mysql:8.4` GitHub Actions service container in Phase 3.)
+6. **Controller / API tests (`MockMvc`):** `200`/`201`/`400`/`404`/`409`, `X-Booking-Token` header-only delivery (`Cache-Control: no-store`), no numeric `id` in response, no sensitive header logging. *(Masked PII retrieval via `GET /api/v1/bookings/current` is deferred.)*
+7. **Concurrency integration test (real MySQL 8.4 — implemented in `MySqlSchemaIntegrationTest`):** Two concurrent threads calling `createDraft` for the same `(schedule_id, seat_id)` — assert **exactly one success** and **exactly one conflict**, with exactly one `active_flag = 1` row.
 
 ---
 
 ## H. Remaining Risks & Pre-Phase-3 Notes
 
 1. **No user authentication yet:** Anyone holding a valid 256-bit `access_token` can view that single draft (with masked contact details) until it expires. Keep tokens out of URL paths/logs and add rate limiting before public launch.
-2. **Timezone transition in `application.yml`:** Phase 1 currently uses `Asia/Kolkata` for JDBC/Hibernate; Phase 3 must migrate `application.yml` (and JDBC `connectionTimeZone`) to **UTC** while formatting display times in `Asia/Kolkata`.
+2. **UTC timezone standardization (completed):** `application.yml`, JDBC `connectionTimeZone=UTC`, Hibernate `hibernate.jdbc.time_zone=UTC`, `BusBookingApplication.ensureUtcDefaultTimezone()`, and injected `Clock.systemUTC()` standardize storage and expiry in UTC while `service_date` and display times use `Asia/Kolkata`.
 3. **Token storage on the client:** Browser code in later phases should avoid storing plaintext tokens in URLs or long-lived shared storage (`sessionStorage` or in-memory state preferred for ephemeral drafts).
 4. **MySQL 8.4 `routevya_migrator` grants:** Current grants (`CREATE, ALTER, INDEX, REFERENCES` + DML) are sufficient for all additive Phase 3 schema migrations; if a later rollback/cleanup migration genuinely requires `DROP`, request explicit review and temporary grant rather than leaving `DROP` permanent.
 5. **Lock wait timeout:** Under heavy contention on a single popular schedule, callers waiting on `SELECT ... FOR UPDATE` should receive a clean `409` / `503` retryable response instead of hanging indefinitely (configure InnoDB lock-wait timeout & exception mapping in Phase 3).
