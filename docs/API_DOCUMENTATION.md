@@ -264,6 +264,7 @@ Creates a `DRAFT` booking and holds 1–6 selected seats for **15 minutes** (con
 - `409 Conflict` (`SEAT_LAYOUT_NOT_CONFIGURED`) — bus declared `totalSeats` differs from physical `seats` rows.
 - `409 Conflict` (`SEAT_ALREADY_UNAVAILABLE`) — requested seat is actively held or booked.
 - `409 Conflict` (`BOOKING_CONFLICT`) — concurrent lock or unique-constraint conflict (safe generic message, never raw SQL).
+- `429 Too Many Requests` (`RATE_LIMIT_EXCEEDED`, `Retry-After` header) — per-client-IP rate limit exceeded (default `5` requests per `PT1M` per JVM process; independently tracked from retrieval).
 
 ### 8. `GET /api/v1/bookings/current` *(Phase 3E)*
 
@@ -273,7 +274,7 @@ Retrieves a single **active** `DRAFT` booking in a strictly read-only transactio
   - Never accepted via URL path, query parameter, or request body.
 - **Security & caching:**
   - Validates exact 43-character URL-safe Base64 format (`^[A-Za-z0-9_-]{43}$`), hashes with SHA-256, looks up via unique indexed `bookings.access_token_hash`, and verifies with `MessageDigest.isEqual`.
-  - Applies `Cache-Control: no-store` via `BookingNoStoreInterceptor` on **every** HTTP outcome (`200`, `400`, `404`, `409`, `410`, and `500`). Never echoes the token, token hash, unmasked email/phone, or internal database IDs (`booking.id`, `passenger.id`, `seat.id`, `schedule.id`).
+  - Applies `Cache-Control: no-store` via `BookingNoStoreInterceptor` on **every** HTTP outcome (`200`, `400`, `404`, `409`, `410`, `429`, and `500`). Never echoes the token, token hash, unmasked email/phone, or internal database IDs (`booking.id`, `passenger.id`, `seat.id`, `schedule.id`).
   - Never logs tokens, hashes, or raw contact PII.
 - **Read-only expiry behavior:** Does **not** mutate booking or seat-allocation rows on GET (Phase 3D lazy reconciliation handles state transitions on subsequent draft creation).
 
@@ -315,6 +316,17 @@ Retrieves a single **active** `DRAFT` booking in a strictly read-only transactio
 - `410 Gone` (`BOOKING_DRAFT_EXPIRED`) — `DRAFT` with `expiresAtUtc <= nowUtc` or already `EXPIRED`.
 - `409 Conflict` (`BOOKING_CANCELLED`) — booking has status `CANCELLED`.
 - `409 Conflict` (`BOOKING_NOT_DRAFT`) — booking has non-draft status (e.g. `CONFIRMED`).
+- `429 Too Many Requests` (`RATE_LIMIT_EXCEEDED`, `Retry-After` header, `Cache-Control: no-store`) — per-client-IP rate limit exceeded (default `30` requests per `PT1M` per JVM process; independently tracked from draft creation).
+
+### Rate Limiting & Proxy Trust *(Phase 3F)*
+
+`POST /api/v1/bookings/drafts` and `GET /api/v1/bookings/current` are protected by independent, bounded in-memory per-client-IP rate limiters (`app.rate-limit.*`):
+- **Defaults:** `5/min/IP` for draft creation, `30/min/IP` for draft retrieval, `max-tracked-clients = 10000` per endpoint bucket.
+- **Capacity overflow:** Expired entries are reclaimed first. Active entries are **never** evicted to admit new IPs; when full of active entries, untracked IPs receive `429 RATE_LIMIT_EXCEEDED` with `Retry-After` based on the earliest active window expiration (preserving existing clients' limits and bounding heap memory).
+- **Logging:** Controlled periodic `WARN` summary per endpoint bucket (1/min, reporting `suppressedSinceLastLog`), zero IPs/tokens/hashes/PII.
+- **Proxy trust:** `X-Forwarded-For` is ignored unless the direct socket peer matches `app.rate-limit.trusted-proxies` (IPv4/IPv6 exact IPs or CIDRs). IPv4-mapped IPv6 CIDRs require prefix `96..128` and normalize to IPv4 `/0..32`. Trusted chains are peeled right-to-left with zero DNS lookups.
+- **Scope note:** In-memory rate limits apply **per JVM process** and are not shared across multiple backend replicas.
+- **`Retry-After`:** Exposed in CORS (`CorsConfig`) alongside `X-Booking-Token`.
 
 ---
 

@@ -1,6 +1,7 @@
 package com.busbooking.repository;
 
 import com.busbooking.entity.BookingSeat;
+import com.busbooking.entity.enums.SeatAllocationStatus;
 import com.busbooking.repository.projection.SeatAllocationView;
 import java.util.List;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -66,4 +67,9 @@ public interface BookingSeatRepository extends JpaRepository<BookingSeat, Long> 
             ORDER BY s.deck ASC, s.rowNum ASC, s.colNum ASC
             """)
     List<BookingSeat> findDetailedByBookingId(@Param("bookingId") Long bookingId);
+
+    List<BookingSeat> findByBooking_IdInAndAllocationStatus(
+            List<Long> bookingIds,
+            SeatAllocationStatus allocationStatus
+    );
 }

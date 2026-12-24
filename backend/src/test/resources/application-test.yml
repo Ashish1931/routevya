@@ -19,5 +19,14 @@ spring:
 app:
   name: Routevya Test
   data-mode: SAMPLE
+  booking:
+    expiry-sweep:
+      # Disabled in tests so background threads do not race fixed-clock assertions.
+      # BookingExpirySweepIntegrationTest invokes BookingExpirySweepService directly.
+      enabled: false
+  rate-limit:
+    # Disabled by default in shared fixed-clock functional test contexts;
+    # BookingRateLimitApiIntegrationTest explicitly enables and verifies rate limiting.
+    enabled: false
   cors:
     allowed-origins: http://localhost:5173

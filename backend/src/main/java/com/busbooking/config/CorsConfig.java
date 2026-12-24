@@ -11,16 +11,29 @@ public class CorsConfig implements WebMvcConfigurer {
 
     private final AppProperties appProperties;
     private final BookingNoStoreInterceptor bookingNoStoreInterceptor;
+    private final BookingRateLimitInterceptor bookingRateLimitInterceptor;
 
-    public CorsConfig(AppProperties appProperties, BookingNoStoreInterceptor bookingNoStoreInterceptor) {
+    public CorsConfig(
+            AppProperties appProperties,
+            BookingNoStoreInterceptor bookingNoStoreInterceptor,
+            BookingRateLimitInterceptor bookingRateLimitInterceptor
+    ) {
         this.appProperties = appProperties;
         this.bookingNoStoreInterceptor = bookingNoStoreInterceptor;
+        this.bookingRateLimitInterceptor = bookingRateLimitInterceptor;
     }
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
+        // Order matters: BookingNoStoreInterceptor runs FIRST so every response from
+        // /api/v1/bookings/current (including rate-limit 429s) carries Cache-Control: no-store.
         registry.addInterceptor(bookingNoStoreInterceptor)
-                .addPathPatterns("/api/v1/bookings/current");
+                .addPathPatterns(BookingRateLimitInterceptor.DRAFT_RETRIEVAL_PATH);
+        registry.addInterceptor(bookingRateLimitInterceptor)
+                .addPathPatterns(
+                        BookingRateLimitInterceptor.DRAFT_CREATION_PATH,
+                        BookingRateLimitInterceptor.DRAFT_RETRIEVAL_PATH
+                );
     }
 
     @Override
@@ -34,7 +47,7 @@ public class CorsConfig implements WebMvcConfigurer {
                     .allowedOrigins(origins.toArray(String[]::new))
                     .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
                     .allowedHeaders("Content-Type", "Accept", "Authorization", "X-Booking-Token")
-                    .exposedHeaders("X-Booking-Token")
+                    .exposedHeaders("X-Booking-Token", "Retry-After")
                     .maxAge(3600);
         }
     }

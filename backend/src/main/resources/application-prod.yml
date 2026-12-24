@@ -1,0 +1,30 @@
+# Production profile overrides for Routevya API.
+# Activate with SPRING_PROFILES_ACTIVE=prod.
+# Never activate the `dev` profile alongside `prod`.
+spring:
+  jpa:
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: false
+        jdbc:
+          # Suppress Hibernate 7.4 JDBC/SQL error logging in production so nested
+          # constraint-violation messages cannot expose bound values, SHA-256
+          # booking token hashes, or contact details in application logs.
+          log:
+            errors: false
+  flyway:
+    # Defense-in-depth: never include classpath:db/seed in production.
+    locations:
+      - classpath:db/migration
+
+server:
+  error:
+    include-message: never
+    include-binding-errors: never
+    include-stacktrace: never
+    include-exception: false
+
+app:
+  sample-seed:
+    refresh-enabled: false

@@ -39,6 +39,21 @@ app:
   data-mode: ${APP_DATA_MODE:SAMPLE}
   booking:
     draft-hold-duration: ${BOOKING_DRAFT_HOLD_DURATION:PT15M}
+    expiry-sweep:
+      enabled: ${BOOKING_EXPIRY_SWEEP_ENABLED:true}
+      interval-ms: ${BOOKING_EXPIRY_SWEEP_INTERVAL_MS:60000}
+      initial-delay-ms: ${BOOKING_EXPIRY_SWEEP_INITIAL_DELAY_MS:30000}
+      batch-size: ${BOOKING_EXPIRY_SWEEP_BATCH_SIZE:50}
+  rate-limit:
+    enabled: ${RATE_LIMIT_ENABLED:true}
+    max-tracked-clients: ${RATE_LIMIT_MAX_TRACKED_CLIENTS:10000}
+    trusted-proxies: ${RATE_LIMIT_TRUSTED_PROXIES:}
+    draft-creation:
+      max-requests: ${RATE_LIMIT_DRAFT_CREATION_MAX_REQUESTS:5}
+      window: ${RATE_LIMIT_DRAFT_CREATION_WINDOW:PT1M}
+    draft-retrieval:
+      max-requests: ${RATE_LIMIT_DRAFT_RETRIEVAL_MAX_REQUESTS:30}
+      window: ${RATE_LIMIT_DRAFT_RETRIEVAL_WINDOW:PT1M}
   sample-seed:
     refresh-enabled: false
     days-ahead: 3

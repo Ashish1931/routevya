@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.busbooking.BusBookingApplication;
 import com.busbooking.config.AppProperties;
+import com.busbooking.config.BookingExpiryProperties;
 import com.busbooking.config.TimeConfig;
 import com.busbooking.dto.BookingDraftDetailsResponse;
 import com.busbooking.dto.BookingDraftDetailsSeatDto;
@@ -43,6 +44,8 @@ import com.busbooking.repository.CityRepository;
 import com.busbooking.repository.SeatRepository;
 import com.busbooking.service.BookingDraftAttemptService;
 import com.busbooking.service.BookingDraftService;
+import com.busbooking.service.BookingExpirySweepBatchService;
+import com.busbooking.service.BookingExpirySweepService;
 import com.busbooking.service.BookingRetrievalService;
 import com.busbooking.service.BookingTokenService;
 import com.busbooking.service.DevSampleScheduleRefresher;
@@ -1037,6 +1040,135 @@ class MySqlSchemaIntegrationTest {
                     .isInstanceOf(ResourceNotFoundException.class)
                     .satisfies(ex -> assertThat(((ResourceNotFoundException) ex).getCode()).isEqualTo("BOOKING_NOT_FOUND"));
         } finally {
+            cleanupBookingsSince(beforeBookingIds, schedule);
+        }
+    }
+
+    @Autowired
+    private BookingExpirySweepBatchService expirySweepBatchService;
+
+    @Test
+    void expirySweepExpiresDraftsClearsActiveFlagAndSkipsLockedScheduleOnMySql84() throws Exception {
+        Instant fixedNow = Instant.parse("2027-02-01T10:00:00Z");
+        Clock fixedClock = Clock.fixed(fixedNow, ZoneOffset.UTC);
+
+        BusRoute route = routeRepository.findByOriginCity_CodeAndDestinationCity_Code("PNQ", "BOM").orElseThrow();
+        Bus bus = busRepository.findByRegistrationCode("SAMPLE-BUS-001").orElseThrow();
+        Seat l1 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L1").orElseThrow();
+        Seat l2 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L2").orElseThrow();
+        Seat l3 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L3").orElseThrow();
+
+        BusSchedule schedule = null;
+        Set<Long> beforeBookingIds = bookingRepository.findAll().stream().map(Booking::getId).collect(Collectors.toSet());
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+
+        try {
+            schedule = scheduleRepository.saveAndFlush(new BusSchedule(
+                    route, bus, LocalDate.of(2027, 5, 1),
+                    Instant.parse("2027-05-01T01:30:00Z"),
+                    Instant.parse("2027-05-01T05:00:00Z"),
+                    new BigDecimal("699.00"), ScheduleStatus.SCHEDULED, true
+            ));
+            Long scheduleId = schedule.getId();
+
+            Booking expiredDraft = bookingRepository.saveAndFlush(new Booking(
+                    "RV-3F-EXP", bookingTokenService.sha256Hex(bookingTokenService.generateAccessToken()),
+                    schedule, BookingStatus.DRAFT, "exp@example.com", "+919000000101",
+                    new BigDecimal("699.00"), fixedNow.minus(20, ChronoUnit.MINUTES),
+                    fixedNow.minus(5, ChronoUnit.MINUTES), true
+            ));
+            BookingPassenger pExp = passengerRepository.saveAndFlush(
+                    new BookingPassenger(expiredDraft, "Expired Rider", 29, PassengerGender.MALE)
+            );
+            BookingSeat bsExp = bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(expiredDraft, schedule, bus, l1, pExp, new BigDecimal("699.00"), SeatAllocationStatus.HELD)
+            );
+
+            Booking activeDraft = bookingRepository.saveAndFlush(new Booking(
+                    "RV-3F-ACT", bookingTokenService.sha256Hex(bookingTokenService.generateAccessToken()),
+                    schedule, BookingStatus.DRAFT, "act@example.com", "+919000000102",
+                    new BigDecimal("699.00"), fixedNow.minus(5, ChronoUnit.MINUTES),
+                    fixedNow.plus(10, ChronoUnit.MINUTES), true
+            ));
+            BookingPassenger pAct = passengerRepository.saveAndFlush(
+                    new BookingPassenger(activeDraft, "Active Rider", 30, PassengerGender.FEMALE)
+            );
+            BookingSeat bsAct = bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(activeDraft, schedule, bus, l2, pAct, new BigDecimal("699.00"), SeatAllocationStatus.HELD)
+            );
+
+            Booking confirmed = bookingRepository.saveAndFlush(new Booking(
+                    "RV-3F-CNF", bookingTokenService.sha256Hex(bookingTokenService.generateAccessToken()),
+                    schedule, BookingStatus.CONFIRMED, "cnf@example.com", "+919000000103",
+                    new BigDecimal("699.00"), fixedNow.minus(60, ChronoUnit.MINUTES),
+                    fixedNow.minus(45, ChronoUnit.MINUTES), true
+            ));
+            BookingPassenger pCnf = passengerRepository.saveAndFlush(
+                    new BookingPassenger(confirmed, "Confirmed Rider", 31, PassengerGender.MALE)
+            );
+            BookingSeat bsCnf = bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(confirmed, schedule, bus, l3, pCnf, new BigDecimal("699.00"), SeatAllocationStatus.CONFIRMED)
+            );
+
+            BookingExpirySweepService sweep = new BookingExpirySweepService(
+                    bookingRepository,
+                    expirySweepBatchService,
+                    new BookingExpiryProperties(true, 60_000L, 0L, 50),
+                    fixedClock
+            );
+
+            // 1. Prove FOR UPDATE SKIP LOCKED skips the schedule while another transaction holds its lock.
+            CountDownLatch lockHeld = new CountDownLatch(1);
+            CountDownLatch releaseLock = new CountDownLatch(1);
+            TransactionTemplate tx = new TransactionTemplate(transactionManager);
+            Future<?> locker = executor.submit(() -> tx.executeWithoutResult(status -> {
+                scheduleRepository.findByIdForUpdate(scheduleId).orElseThrow();
+                lockHeld.countDown();
+                try {
+                    assertThat(releaseLock.await(10, TimeUnit.SECONDS)).isTrue();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+
+            assertThat(lockHeld.await(5, TimeUnit.SECONDS)).isTrue();
+            BookingExpirySweepService.SweepResult skippedResult = sweep.sweepExpiredDrafts();
+            assertThat(skippedResult.skippedSchedules()).isEqualTo(1);
+            assertThat(skippedResult.expiredBookings()).isZero();
+            releaseLock.countDown();
+            locker.get(10, TimeUnit.SECONDS);
+
+            // 2. Once unlocked, sweep expires ONLY the expired draft and clears MySQL active_flag to NULL.
+            BookingExpirySweepService.SweepResult sweepResult = sweep.sweepExpiredDrafts();
+            assertThat(sweepResult.expiredBookings()).isEqualTo(1);
+            assertThat(sweepResult.expiredAllocations()).isEqualTo(1);
+            assertThat(sweepResult.skippedSchedules()).isZero();
+
+            assertThat(jdbcTemplate.queryForObject("SELECT status FROM bookings WHERE id = ?", String.class, expiredDraft.getId()))
+                    .isEqualTo("EXPIRED");
+            assertThat(jdbcTemplate.queryForObject("SELECT allocation_status FROM booking_seats WHERE id = ?", String.class, bsExp.getId()))
+                    .isEqualTo("EXPIRED");
+            assertThat(jdbcTemplate.queryForObject("SELECT active_flag FROM booking_seats WHERE id = ?", Byte.class, bsExp.getId()))
+                    .isNull();
+
+            // 3. Active draft and confirmed booking remain untouched with active_flag = 1.
+            assertThat(jdbcTemplate.queryForObject("SELECT status FROM bookings WHERE id = ?", String.class, activeDraft.getId()))
+                    .isEqualTo("DRAFT");
+            assertThat(jdbcTemplate.queryForObject("SELECT active_flag FROM booking_seats WHERE id = ?", Byte.class, bsAct.getId()))
+                    .isEqualTo((byte) 1);
+            assertThat(jdbcTemplate.queryForObject("SELECT status FROM bookings WHERE id = ?", String.class, confirmed.getId()))
+                    .isEqualTo("CONFIRMED");
+            assertThat(jdbcTemplate.queryForObject("SELECT allocation_status FROM booking_seats WHERE id = ?", String.class, bsCnf.getId()))
+                    .isEqualTo("CONFIRMED");
+            assertThat(jdbcTemplate.queryForObject("SELECT active_flag FROM booking_seats WHERE id = ?", Byte.class, bsCnf.getId()))
+                    .isEqualTo((byte) 1);
+
+            // 4. Repeat sweep is idempotent.
+            BookingExpirySweepService.SweepResult secondRun = sweep.sweepExpiredDrafts();
+            assertThat(secondRun.expiredBookings()).isZero();
+            assertThat(secondRun.expiredAllocations()).isZero();
+        } finally {
+            executor.shutdownNow();
             cleanupBookingsSince(beforeBookingIds, schedule);
         }
     }

@@ -33,6 +33,16 @@ public interface BusScheduleRepository extends JpaRepository<BusSchedule, Long> 
     @Query("SELECT s FROM BusSchedule s WHERE s.id = :id")
     Optional<BusSchedule> findByIdForUpdate(@Param("id") Long id);
 
+    /**
+     * Attempts to lock a schedule row without blocking ({@code FOR UPDATE SKIP LOCKED},
+     * Hibernate {@code Timeouts.SKIP_LOCKED_MILLI = -2}) so background expiry sweeps skip
+     * schedules currently locked by live booking-draft requests or peer workers.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "-2"))
+    @Query("SELECT s FROM BusSchedule s WHERE s.id = :id")
+    Optional<BusSchedule> findByIdForUpdateSkipLocked(@Param("id") Long id);
+
     @Query("""
             SELECT s FROM BusSchedule s
             JOIN FETCH s.route r
