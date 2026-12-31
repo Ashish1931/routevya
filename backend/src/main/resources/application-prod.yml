@@ -32,3 +32,9 @@ app:
     sandbox-enabled: false
   sample-seed:
     refresh-enabled: false
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false

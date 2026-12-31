@@ -45,6 +45,8 @@ class ProductionLoggingConfigTest {
         assertThat(prod.getProperty("app.sample-seed.refresh-enabled")).isEqualTo(false);
         assertThat(prod.getProperty("server.error.include-message")).isEqualTo("never");
         assertThat(prod.getProperty("server.error.include-stacktrace")).isEqualTo("never");
+        assertThat(prod.getProperty("springdoc.api-docs.enabled")).isEqualTo(false);
+        assertThat(prod.getProperty("springdoc.swagger-ui.enabled")).isEqualTo(false);
     }
 
     @Test
@@ -55,6 +57,10 @@ class ProductionLoggingConfigTest {
 
         assertThat(base.getProperty("spring.jpa.properties.hibernate.jdbc.log.errors")).isNull();
         assertThat(test.getProperty("spring.jpa.properties.hibernate.jdbc.log.errors")).isNull();
+        assertThat(base.getProperty("springdoc.api-docs.enabled")).isNull();
+        assertThat(base.getProperty("springdoc.swagger-ui.enabled")).isNull();
+        assertThat(test.getProperty("springdoc.api-docs.enabled")).isNull();
+        assertThat(test.getProperty("springdoc.swagger-ui.enabled")).isNull();
     }
 
     @Test
