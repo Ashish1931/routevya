@@ -83,6 +83,8 @@ public class PaymentInitiationTxService {
                         "This Idempotency-Key was already used with a different payment request."
                 );
             }
+            boolean bookingEligible = booking.getStatus() == BookingStatus.DRAFT
+                    && booking.getExpiresAtUtc().isAfter(nowUtc);
             return new PreparedInitiation(
                     existing.getId(),
                     existing.getPaymentRef(),
@@ -95,6 +97,7 @@ public class PaymentInitiationTxService {
                     existing.getStatus(),
                     booking.getExpiresAtUtc(),
                     existing.isSample(),
+                    bookingEligible,
                     true
             );
         }
@@ -163,8 +166,42 @@ public class PaymentInitiationTxService {
                 payment.getStatus(),
                 booking.getExpiresAtUtc(),
                 payment.isSample(),
+                true,
                 false
         );
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<PreparedInitiation> findExistingByKey(Long bookingId, String idempotencyKey, String requestFingerprint) {
+        Optional<Payment> existingOpt = paymentRepository.findByBooking_IdAndIdempotencyKey(bookingId, idempotencyKey);
+        if (existingOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        Payment existing = existingOpt.get();
+        if (!existing.getRequestFingerprint().equals(requestFingerprint)) {
+            throw new ConflictException(
+                    "IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST",
+                    "This Idempotency-Key was already used with a different payment request."
+            );
+        }
+        Booking booking = existing.getBooking();
+        boolean bookingEligible = booking.getStatus() == BookingStatus.DRAFT
+                && booking.getExpiresAtUtc().isAfter(clock.instant());
+        return Optional.of(new PreparedInitiation(
+                existing.getId(),
+                existing.getPaymentRef(),
+                booking.getDisplayCode(),
+                existing.getProvider(),
+                existing.getProviderOrderId(),
+                existing.getAmountInr(),
+                existing.getAmountPaise(),
+                existing.getCurrency(),
+                existing.getStatus(),
+                booking.getExpiresAtUtc(),
+                existing.isSample(),
+                bookingEligible,
+                true
+        ));
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -177,6 +214,18 @@ public class PaymentInitiationTxService {
         }
         if (payment.getStatus() == PaymentStatus.INITIATED) {
             payment.setStatus(PaymentStatus.PENDING, nowUtc);
+        }
+        return paymentRepository.saveAndFlush(payment);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public Payment markOrderCreationAmbiguous(Long paymentId, String reason) {
+        Payment payment = paymentRepository.findById(paymentId)
+                .orElseThrow(() -> new ResourceNotFoundException("PAYMENT_NOT_FOUND", "Payment not found."));
+        // Keep status as INITIATED so retries can recover any remote order created before timeout/drop.
+        if (payment.getStatus() == PaymentStatus.INITIATED) {
+            payment.setStatus(PaymentStatus.INITIATED, clock.instant());
+            payment.setFailureReason(reason);
         }
         return paymentRepository.saveAndFlush(payment);
     }
@@ -204,6 +253,7 @@ public class PaymentInitiationTxService {
             PaymentStatus status,
             Instant bookingExpiresAtUtc,
             boolean isSample,
+            boolean bookingEligible,
             boolean replayed
     ) {}
 }

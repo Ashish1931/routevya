@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.crypto.Mac;
@@ -88,6 +89,18 @@ public class SimulatedSandboxPaymentProvider implements PaymentProviderAdapter {
             );
         });
         return new ProviderOrderResult(order.providerOrderId(), order.sessionToken(), SIMULATED_NOTICE);
+    }
+
+    @Override
+    public Optional<ProviderOrderResult> findPaymentOrderByRef(String paymentRef) {
+        if (paymentRef == null || paymentRef.isBlank()) {
+            return Optional.empty();
+        }
+        SimulatedOrder order = ordersByRef.get(paymentRef);
+        if (order == null) {
+            return Optional.empty();
+        }
+        return Optional.of(new ProviderOrderResult(order.providerOrderId(), order.sessionToken(), SIMULATED_NOTICE));
     }
 
     @Override

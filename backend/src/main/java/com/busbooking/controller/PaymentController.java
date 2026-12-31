@@ -35,7 +35,14 @@ public class PaymentController {
             @Valid @RequestBody(required = false) InitiatePaymentRequest request
     ) {
         PaymentInitiationResult result = paymentService.initiatePayment(bookingToken, idempotencyKey, request);
-        HttpStatus status = result.replayed() ? HttpStatus.OK : HttpStatus.CREATED;
+        HttpStatus status;
+        if (result.inProgress()) {
+            status = HttpStatus.ACCEPTED;
+        } else if (result.replayed()) {
+            status = HttpStatus.OK;
+        } else {
+            status = HttpStatus.CREATED;
+        }
         return ResponseEntity.status(status)
                 .cacheControl(CacheControl.noStore())
                 .body(result.response());

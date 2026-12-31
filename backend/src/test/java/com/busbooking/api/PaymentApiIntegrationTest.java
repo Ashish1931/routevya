@@ -190,8 +190,11 @@ class PaymentApiIntegrationTest {
         JsonNode initJson = objectMapper.readTree(initRes.getResponse().getContentAsString());
         String paymentRef = initJson.get("paymentRef").asString();
         String providerOrderId = initJson.get("providerOrderId").asString();
+        String originalSession = initJson.get("checkoutSession").asString();
+        assertThat(originalSession).startsWith("SIM_SES_").doesNotStartWith("REPLAY:");
+        assertThat(initJson.get("checkoutSessionStatus").asString()).isEqualTo("READY");
 
-        // Duplicate identical initiation replays 200 OK with same paymentRef
+        // Duplicate identical initiation replays 200 OK with same paymentRef and REAL checkoutSession (never REPLAY:...)
         mockMvc.perform(post("/api/v1/bookings/current/payments")
                         .header(BookingController.BOOKING_TOKEN_HEADER, token)
                         .header(PaymentController.IDEMPOTENCY_KEY_HEADER, "idem-key-001")
@@ -199,7 +202,10 @@ class PaymentApiIntegrationTest {
                         .content(initPayload))
                 .andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
-                .andExpect(jsonPath("$.paymentRef", is(paymentRef)));
+                .andExpect(jsonPath("$.paymentRef", is(paymentRef)))
+                .andExpect(jsonPath("$.providerOrderId", is(providerOrderId)))
+                .andExpect(jsonPath("$.checkoutSession", is(originalSession)))
+                .andExpect(jsonPath("$.checkoutSessionStatus", is("READY")));
 
         // Reusing same Idempotency-Key with DIFFERENT request fingerprint -> 409 conflict
         mockMvc.perform(post("/api/v1/bookings/current/payments")
