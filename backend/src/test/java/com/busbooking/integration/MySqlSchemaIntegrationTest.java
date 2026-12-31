@@ -22,10 +22,14 @@ import com.busbooking.entity.BusOperator;
 import com.busbooking.entity.BusRoute;
 import com.busbooking.entity.BusSchedule;
 import com.busbooking.entity.City;
+import com.busbooking.entity.Payment;
+import com.busbooking.entity.PaymentEvent;
 import com.busbooking.entity.Seat;
 import com.busbooking.entity.enums.BookingStatus;
 import com.busbooking.entity.enums.BusType;
 import com.busbooking.entity.enums.PassengerGender;
+import com.busbooking.entity.enums.PaymentEventProcessingStatus;
+import com.busbooking.entity.enums.PaymentStatus;
 import com.busbooking.entity.enums.ScheduleStatus;
 import com.busbooking.entity.enums.SeatAllocationStatus;
 import com.busbooking.entity.enums.SeatDeck;
@@ -41,6 +45,8 @@ import com.busbooking.repository.BusRepository;
 import com.busbooking.repository.BusRouteRepository;
 import com.busbooking.repository.BusScheduleRepository;
 import com.busbooking.repository.CityRepository;
+import com.busbooking.repository.PaymentEventRepository;
+import com.busbooking.repository.PaymentRepository;
 import com.busbooking.repository.SeatRepository;
 import com.busbooking.service.BookingDraftAttemptService;
 import com.busbooking.service.BookingDraftService;
@@ -50,6 +56,9 @@ import com.busbooking.service.BookingRetrievalService;
 import com.busbooking.service.BookingTokenService;
 import com.busbooking.service.DevSampleScheduleRefresher;
 import com.busbooking.service.SeatAvailabilityService;
+import com.busbooking.service.payment.BookingConfirmationService;
+import com.busbooking.service.payment.PaymentProviderAdapter.ProviderEventType;
+import com.busbooking.service.payment.PaymentProviderAdapter.VerifiedWebhookEvent;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.sql.Connection;
@@ -127,7 +136,7 @@ class MySqlSchemaIntegrationTest {
                     .locations("classpath:db/migration", "classpath:db/seed")
                     .load();
             v2Upgrade.migrate();
-            assertThat(v2Upgrade.info().current().getVersion().getVersion()).isEqualTo("2");
+            assertThat(v2Upgrade.info().current().getVersion().getVersion()).isEqualTo("3");
             // Verify repeatable seed runs cleanly a second time without errors.
             v2Upgrade.migrate();
         }
@@ -165,6 +174,8 @@ class MySqlSchemaIntegrationTest {
     @Autowired private BookingRepository bookingRepository;
     @Autowired private BookingPassengerRepository passengerRepository;
     @Autowired private BookingSeatRepository bookingSeatRepository;
+    @Autowired private PaymentRepository paymentRepository;
+    @Autowired private PaymentEventRepository paymentEventRepository;
     @Autowired private BookingDraftService bookingDraftService;
     @Autowired private BookingTokenService bookingTokenService;
     @Autowired private AppProperties appProperties;
@@ -186,7 +197,9 @@ class MySqlSchemaIntegrationTest {
                 "seats",
                 "bookings",
                 "booking_passengers",
-                "booking_seats"
+                "booking_seats",
+                "payments",
+                "payment_events"
         );
         assertThat(cityRepository.findByCode("PNQ")).isPresent();
         assertThat(routeRepository.findByOriginCity_CodeAndDestinationCity_Code("PNQ", "BOM")).isPresent();
@@ -816,7 +829,7 @@ class MySqlSchemaIntegrationTest {
 
             BookingDraftAttemptService fixedAttemptService = new BookingDraftAttemptService(
                     scheduleRepository, seatRepository, bookingRepository, passengerRepository,
-                    bookingSeatRepository, bookingTokenService, entityManager, appProperties,
+                    bookingSeatRepository, paymentRepository, bookingTokenService, entityManager, appProperties,
                     fixedClock, Duration.ofMinutes(15)
             );
             TransactionTemplate txTemplate = new TransactionTemplate(transactionManager);
@@ -1173,6 +1186,176 @@ class MySqlSchemaIntegrationTest {
         }
     }
 
+    @Autowired
+    private BookingConfirmationService bookingConfirmationService;
+
+    @Test
+    void paymentSchemaConstraintsLateCaptureAndConcurrentConfirmationOnMySql84() throws Exception {
+        Instant fixedNow = Instant.parse("2027-02-10T10:00:00Z");
+
+        BusRoute route = routeRepository.findByOriginCity_CodeAndDestinationCity_Code("PNQ", "BOM").orElseThrow();
+        Bus bus = busRepository.findByRegistrationCode("SAMPLE-BUS-001").orElseThrow();
+        Seat l1 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L1").orElseThrow();
+        Seat l2 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L2").orElseThrow();
+
+        BusSchedule schedule = null;
+        Set<Long> beforeBookingIds = bookingRepository.findAll().stream().map(Booking::getId).collect(Collectors.toSet());
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        try {
+            schedule = scheduleRepository.saveAndFlush(new BusSchedule(
+                    route, bus, LocalDate.of(2027, 5, 10),
+                    Instant.parse("2027-05-10T01:30:00Z"),
+                    Instant.parse("2027-05-10T05:00:00Z"),
+                    new BigDecimal("699.00"), ScheduleStatus.SCHEDULED, true
+            ));
+            Long scheduleId = schedule.getId();
+
+            // 1. Booking A + valid active payment (check amount_paise consistency & active_attempt_flag uniqueness)
+            Booking bookingA = bookingRepository.saveAndFlush(new Booking(
+                    "RV-3H-A", bookingTokenService.sha256Hex(bookingTokenService.generateAccessToken()),
+                    schedule, BookingStatus.DRAFT, "a@example.com", "+919000000201",
+                    new BigDecimal("699.00"), fixedNow, fixedNow.plus(15, ChronoUnit.MINUTES), true
+            ));
+            BookingPassenger pA = passengerRepository.saveAndFlush(
+                    new BookingPassenger(bookingA, "Rider A", 28, PassengerGender.FEMALE)
+            );
+            bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(bookingA, schedule, bus, l1, pA, new BigDecimal("699.00"), SeatAllocationStatus.HELD)
+            );
+
+            Payment payA = paymentRepository.saveAndFlush(new Payment(
+                    "PAY-MYSQL-TEST-0001", bookingA, "SIMULATED", "idem-mysql-1", "a".repeat(64),
+                    new BigDecimal("699.00"), 69_900L, "INR", PaymentStatus.PENDING, fixedNow, true
+            ));
+            payA.setProviderOrderId("SIM_ORD_MYSQL_1");
+            paymentRepository.saveAndFlush(payA);
+
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT active_attempt_flag FROM payments WHERE id = ?", Byte.class, payA.getId()))
+                    .isEqualTo((byte) 1);
+
+            // Second active payment for same booking rejected by uk_payments_booking_active
+            assertThatThrownBy(() -> paymentRepository.saveAndFlush(new Payment(
+                    "PAY-MYSQL-TEST-0002", bookingA, "SIMULATED", "idem-mysql-2", "b".repeat(64),
+                    new BigDecimal("699.00"), 69_900L, "INR", PaymentStatus.INITIATED, fixedNow, true
+            ))).isInstanceOf(DataIntegrityViolationException.class);
+
+            // Mismatched amount_paise vs amount_inr rejected by chk_payments_amount_consistency
+            assertThatThrownBy(() -> jdbcTemplate.update(
+                    "INSERT INTO payments (payment_ref, booking_id, provider, idempotency_key, request_fingerprint, amount_inr, amount_paise, currency, status, created_at_utc, updated_at_utc, is_sample) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "PAY-MYSQL-BADAMT", bookingA.getId(), "SIMULATED", "idem-bad", "c".repeat(64),
+                    new BigDecimal("699.00"), 100L, "INR", "FAILED", fixedNow, fixedNow, true
+            )).isInstanceOf(DataIntegrityViolationException.class);
+
+            // 2. Concurrent confirmation of the same event serializes on bus_schedules lock FIRST
+            PaymentEvent eventA = paymentEventRepository.saveAndFlush(new PaymentEvent(
+                    "SIMULATED", "evt-mysql-conc-1", payA.getPaymentRef(), payA.getProviderOrderId(),
+                    "SIM_PAY_MYSQL_1", "CAPTURED", "d".repeat(64), PaymentEventProcessingStatus.RECEIVED, fixedNow
+            ));
+            VerifiedWebhookEvent verifiedA = new VerifiedWebhookEvent(
+                    "SIMULATED", "evt-mysql-conc-1", ProviderEventType.CAPTURED,
+                    payA.getPaymentRef(), payA.getProviderOrderId(), "SIM_PAY_MYSQL_1", 69_900L, "INR", fixedNow
+            );
+
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch go = new CountDownLatch(1);
+            AtomicInteger confirmedCount = new AtomicInteger();
+            AtomicInteger noopCount = new AtomicInteger();
+            Runnable worker = () -> {
+                ready.countDown();
+                try {
+                    assertThat(go.await(5, TimeUnit.SECONDS)).isTrue();
+                    BookingConfirmationService.ConfirmationResult res = bookingConfirmationService.processVerifiedEvent(
+                            eventA.getId(), scheduleId, payA.getId(), verifiedA
+                    );
+                    if (res == BookingConfirmationService.ConfirmationResult.CONFIRMED) {
+                        confirmedCount.incrementAndGet();
+                    } else if (res == BookingConfirmationService.ConfirmationResult.NOOP_ALREADY_PROCESSED) {
+                        noopCount.incrementAndGet();
+                    }
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+            };
+            Future<?> f1 = executor.submit(worker);
+            Future<?> f2 = executor.submit(worker);
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            go.countDown();
+            f1.get(15, TimeUnit.SECONDS);
+            f2.get(15, TimeUnit.SECONDS);
+
+            assertThat(confirmedCount.get()).isEqualTo(1);
+            assertThat(noopCount.get()).isEqualTo(1);
+            assertThat(jdbcTemplate.queryForObject("SELECT status FROM bookings WHERE id = ?", String.class, bookingA.getId()))
+                    .isEqualTo("CONFIRMED");
+            assertThat(jdbcTemplate.queryForObject("SELECT processing_status FROM payment_events WHERE id = ?", String.class, eventA.getId()))
+                    .isEqualTo("PROCESSED");
+
+            // 3. Duplicate (provider, provider_event_id) rejected by uk_pevents_provider_event
+            assertThatThrownBy(() -> paymentEventRepository.saveAndFlush(new PaymentEvent(
+                    "SIMULATED", "evt-mysql-conc-1", payA.getPaymentRef(), payA.getProviderOrderId(),
+                    "SIM_PAY_MYSQL_1", "CAPTURED", "d".repeat(64), PaymentEventProcessingStatus.RECEIVED, fixedNow
+            ))).isInstanceOf(DataIntegrityViolationException.class);
+
+            // 4. Late capture after expiry & seat rebooked by B -> REFUND_PENDING (never steals seat)
+            Booking expiredB1 = bookingRepository.saveAndFlush(new Booking(
+                    "RV-3H-B1", bookingTokenService.sha256Hex(bookingTokenService.generateAccessToken()),
+                    schedule, BookingStatus.EXPIRED, "b1@example.com", "+919000000202",
+                    new BigDecimal("699.00"), fixedNow.minus(30, ChronoUnit.MINUTES),
+                    fixedNow.minus(15, ChronoUnit.MINUTES), true
+            ));
+            BookingPassenger pB1 = passengerRepository.saveAndFlush(
+                    new BookingPassenger(expiredB1, "Rider B1", 30, PassengerGender.MALE)
+            );
+            bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(expiredB1, schedule, bus, l2, pB1, new BigDecimal("699.00"), SeatAllocationStatus.EXPIRED)
+            );
+            Payment payB1 = paymentRepository.saveAndFlush(new Payment(
+                    "PAY-MYSQL-LATE-B1", expiredB1, "SIMULATED", "idem-late-b1", "e".repeat(64),
+                    new BigDecimal("699.00"), 69_900L, "INR", PaymentStatus.CANCELLED, fixedNow.minus(25, ChronoUnit.MINUTES), true
+            ));
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT active_attempt_flag FROM payments WHERE id = ?", Byte.class, payB1.getId()))
+                    .isNull();
+
+            Booking activeB2 = bookingRepository.saveAndFlush(new Booking(
+                    "RV-3H-B2", bookingTokenService.sha256Hex(bookingTokenService.generateAccessToken()),
+                    schedule, BookingStatus.DRAFT, "b2@example.com", "+919000000203",
+                    new BigDecimal("699.00"), fixedNow, fixedNow.plus(15, ChronoUnit.MINUTES), true
+            ));
+            BookingPassenger pB2 = passengerRepository.saveAndFlush(
+                    new BookingPassenger(activeB2, "Rider B2", 29, PassengerGender.FEMALE)
+            );
+            BookingSeat seatB2 = bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(activeB2, schedule, bus, l2, pB2, new BigDecimal("699.00"), SeatAllocationStatus.HELD)
+            );
+
+            PaymentEvent lateEvt = paymentEventRepository.saveAndFlush(new PaymentEvent(
+                    "SIMULATED", "evt-mysql-late-b1", payB1.getPaymentRef(), null, "SIM_PAY_LATE_B1",
+                    "CAPTURED", "f".repeat(64), PaymentEventProcessingStatus.RECEIVED, fixedNow
+            ));
+            BookingConfirmationService.ConfirmationResult lateRes = bookingConfirmationService.processVerifiedEvent(
+                    lateEvt.getId(), scheduleId, payB1.getId(),
+                    new VerifiedWebhookEvent("SIMULATED", "evt-mysql-late-b1", ProviderEventType.CAPTURED,
+                            payB1.getPaymentRef(), null, "SIM_PAY_LATE_B1", 69_900L, "INR", fixedNow)
+            );
+
+            assertThat(lateRes).isEqualTo(BookingConfirmationService.ConfirmationResult.MARKED_REFUND_PENDING);
+            assertThat(jdbcTemplate.queryForObject("SELECT status FROM payments WHERE id = ?", String.class, payB1.getId()))
+                    .isEqualTo("REFUND_PENDING");
+            assertThat(jdbcTemplate.queryForObject("SELECT failure_reason FROM payments WHERE id = ?", String.class, payB1.getId()))
+                    .isEqualTo("CAPTURED_AFTER_HOLD_EXPIRY");
+            assertThat(jdbcTemplate.queryForObject("SELECT status FROM bookings WHERE id = ?", String.class, expiredB1.getId()))
+                    .isEqualTo("EXPIRED");
+            assertThat(jdbcTemplate.queryForObject("SELECT active_flag FROM booking_seats WHERE id = ?", Byte.class, seatB2.getId()))
+                    .isEqualTo((byte) 1);
+        } finally {
+            executor.shutdownNow();
+            cleanupBookingsSince(beforeBookingIds, schedule);
+        }
+    }
+
     private void cleanupBookingsSince(Set<Long> beforeBookingIds, BusSchedule schedule) {
         try {
             List<Long> newBookingIds = bookingRepository.findAll().stream()
@@ -1180,6 +1363,11 @@ class MySqlSchemaIntegrationTest {
                     .filter(id -> !beforeBookingIds.contains(id))
                     .toList();
             for (Long bookingId : newBookingIds) {
+                jdbcTemplate.update(
+                        "DELETE pe FROM payment_events pe LEFT JOIN payments p ON pe.payment_id = p.id WHERE p.booking_id = ? OR pe.payment_ref IN (SELECT payment_ref FROM payments WHERE booking_id = ?)",
+                        bookingId, bookingId
+                );
+                jdbcTemplate.update("DELETE FROM payments WHERE booking_id = ?", bookingId);
                 jdbcTemplate.update("DELETE FROM booking_seats WHERE booking_id = ?", bookingId);
                 jdbcTemplate.update("DELETE FROM booking_passengers WHERE booking_id = ?", bookingId);
                 jdbcTemplate.update("DELETE FROM bookings WHERE id = ?", bookingId);
