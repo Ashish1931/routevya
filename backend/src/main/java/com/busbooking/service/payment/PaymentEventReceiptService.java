@@ -50,14 +50,20 @@ public class PaymentEventReceiptService {
         return new ReceiptResult(existing.getId(), existing.getProcessingStatus(), existing.getPayloadSha256(), true);
     }
 
+    /**
+     * Atomically transitions a {@code RECEIVED} receipt to {@code FAILED_NEEDS_REVIEW}
+     * without locking {@code bus_schedules}. Never overwrites {@code PROCESSED},
+     * {@code IGNORED}, or already-quarantined events.
+     */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void markNeedsReview(Long eventId) {
-        eventRepository.findById(eventId).ifPresent(event -> {
-            if (event.getProcessingStatus() == PaymentEventProcessingStatus.RECEIVED) {
-                event.markProcessed(PaymentEventProcessingStatus.FAILED_NEEDS_REVIEW, clock.instant());
-                eventRepository.saveAndFlush(event);
-            }
-        });
+    public boolean markNeedsReview(Long eventId) {
+        int updated = eventRepository.transitionStatusIfExpected(
+                eventId,
+                PaymentEventProcessingStatus.RECEIVED,
+                PaymentEventProcessingStatus.FAILED_NEEDS_REVIEW,
+                clock.instant()
+        );
+        return updated > 0;
     }
 
     public record ReceiptResult(

@@ -78,15 +78,24 @@ public class BookingConfirmationService {
 
         Instant nowUtc = clock.instant();
 
-        // 2. Reload event, payment, booking, and seat allocations fresh AFTER acquiring lock.
-        PaymentEvent event = eventRepository.findById(eventId).orElse(null);
+        // 2. Acquire write lock on payment event AFTER bus_schedules lock (strict acyclic order:
+        //    bus_schedules -> payment_events). Only RECEIVED may proceed into payment/booking mutation.
+        PaymentEvent event = eventRepository.findByIdForUpdate(eventId).orElse(null);
         if (event == null) {
+            return ConfirmationResult.NEEDS_REVIEW;
+        }
+        if (event.getProcessingStatus() == PaymentEventProcessingStatus.FAILED_NEEDS_REVIEW) {
             return ConfirmationResult.NEEDS_REVIEW;
         }
         if (event.getProcessingStatus() == PaymentEventProcessingStatus.PROCESSED
                 || event.getProcessingStatus() == PaymentEventProcessingStatus.IGNORED) {
             return ConfirmationResult.NOOP_ALREADY_PROCESSED;
         }
+        if (event.getProcessingStatus() != PaymentEventProcessingStatus.RECEIVED) {
+            return ConfirmationResult.NEEDS_REVIEW;
+        }
+
+        // 3. Reload payment, booking, and seat allocations fresh AFTER both locks are held.
 
         Payment payment = paymentRepository.findById(expectedPaymentId).orElse(null);
         if (payment == null) {
@@ -244,10 +253,12 @@ public class BookingConfirmationService {
     }
 
     private ConfirmationResult markEventNeedsReview(Long eventId, Instant nowUtc) {
-        eventRepository.findById(eventId).ifPresent(event -> {
-            event.markProcessed(PaymentEventProcessingStatus.FAILED_NEEDS_REVIEW, nowUtc);
-            eventRepository.saveAndFlush(event);
-        });
+        eventRepository.transitionStatusIfExpected(
+                eventId,
+                PaymentEventProcessingStatus.RECEIVED,
+                PaymentEventProcessingStatus.FAILED_NEEDS_REVIEW,
+                nowUtc
+        );
         return ConfirmationResult.NEEDS_REVIEW;
     }
 

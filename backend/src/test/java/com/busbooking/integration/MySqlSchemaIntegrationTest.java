@@ -57,6 +57,8 @@ import com.busbooking.service.BookingTokenService;
 import com.busbooking.service.DevSampleScheduleRefresher;
 import com.busbooking.service.SeatAvailabilityService;
 import com.busbooking.service.payment.BookingConfirmationService;
+import com.busbooking.service.payment.PaymentCryptoAndMoney;
+import com.busbooking.service.payment.PaymentEventReceiptService;
 import com.busbooking.service.payment.PaymentProviderAdapter.ProviderEventType;
 import com.busbooking.service.payment.PaymentProviderAdapter.VerifiedWebhookEvent;
 import jakarta.persistence.EntityManager;
@@ -1190,6 +1192,9 @@ class MySqlSchemaIntegrationTest {
     @Autowired
     private BookingConfirmationService bookingConfirmationService;
 
+    @Autowired
+    private PaymentEventReceiptService paymentEventReceiptService;
+
     @Test
     void paymentSchemaConstraintsLateCaptureAndConcurrentConfirmationOnMySql84() throws Exception {
         Instant fixedNow = Instant.parse("2027-02-10T10:00:00Z");
@@ -1356,6 +1361,179 @@ class MySqlSchemaIntegrationTest {
                     .isEqualTo("EXPIRED");
             assertThat(jdbcTemplate.queryForObject("SELECT active_flag FROM booking_seats WHERE id = ?", Byte.class, seatB2.getId()))
                     .isEqualTo((byte) 1);
+        } finally {
+            executor.shutdownNow();
+            cleanupBookingsSince(beforeBookingIds, schedule);
+        }
+    }
+
+    @Test
+    void webhookQuarantineAndConfirmationSerializeSafelyOnMySql84() throws Exception {
+        Instant nowUtc = Instant.now(clock).truncatedTo(ChronoUnit.MILLIS);
+        LocalDate futureDate = LocalDate.now(TimeConfig.TRAVEL_ZONE).plusDays(45);
+        Instant depUtc = futureDate.atTime(9, 0).atZone(TimeConfig.TRAVEL_ZONE).toInstant();
+        Instant arrUtc = depUtc.plus(Duration.ofMinutes(210));
+
+        BusRoute route = routeRepository.findByOriginCity_CodeAndDestinationCity_Code("PNQ", "BOM").orElseThrow();
+        Bus bus = busRepository.findByRegistrationCode("SAMPLE-BUS-001").orElseThrow();
+        Seat l1 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L1").orElseThrow();
+        Seat l2 = seatRepository.findByBus_IdAndSeatCode(bus.getId(), "L2").orElseThrow();
+
+        BusSchedule schedule = null;
+        Set<Long> beforeBookingIds = bookingRepository.findAll().stream().map(Booking::getId).collect(Collectors.toSet());
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        try {
+            schedule = scheduleRepository.saveAndFlush(new BusSchedule(
+                    route, bus, futureDate, depUtc, arrUtc,
+                    new BigDecimal("699.00"), ScheduleStatus.SCHEDULED, true
+            ));
+            Long scheduleId = schedule.getId();
+
+            // --- Case A: Quarantine commits BEFORE paused original webhook enters Stage B ---
+            Booking bookingA = bookingRepository.saveAndFlush(new Booking(
+                    "RV-3H-QA", bookingTokenService.sha256Hex(bookingTokenService.generateAccessToken()),
+                    schedule, BookingStatus.DRAFT, "qa@example.com", "+919000000301",
+                    new BigDecimal("699.00"), nowUtc, nowUtc.plus(15, ChronoUnit.MINUTES), true
+            ));
+            BookingPassenger pA = passengerRepository.saveAndFlush(
+                    new BookingPassenger(bookingA, "Rider QA", 28, PassengerGender.FEMALE)
+            );
+            BookingSeat seatA = bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(bookingA, schedule, bus, l1, pA, new BigDecimal("699.00"), SeatAllocationStatus.HELD)
+            );
+            Payment payA = paymentRepository.saveAndFlush(new Payment(
+                    "PAY-MYSQL-QA-01", bookingA, "SIMULATED", "idem-qa-1", "1".repeat(64),
+                    new BigDecimal("699.00"), 69_900L, "INR", PaymentStatus.PENDING, nowUtc, true
+            ));
+            payA.setProviderOrderId("SIM_ORD_QA_1");
+            paymentRepository.saveAndFlush(payA);
+
+            VerifiedWebhookEvent capA = new VerifiedWebhookEvent(
+                    "SIMULATED", "evt-mysql-qa-1", ProviderEventType.CAPTURED,
+                    payA.getPaymentRef(), payA.getProviderOrderId(), "SIM_PAY_QA_1", 69_900L, "INR", nowUtc
+            );
+            PaymentEventReceiptService.ReceiptResult receiptA = paymentEventReceiptService.insertReceivedEvent(
+                    capA, PaymentCryptoAndMoney.sha256Hex("original-captured-a")
+            );
+
+            CountDownLatch pausedBeforeStageB = new CountDownLatch(1);
+            CountDownLatch resumeStageB = new CountDownLatch(1);
+
+            Future<BookingConfirmationService.ConfirmationResult> originalFuture = executor.submit(() -> {
+                pausedBeforeStageB.countDown();
+                try {
+                    assertThat(resumeStageB.await(10, TimeUnit.SECONDS)).isTrue();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(ex);
+                }
+                return bookingConfirmationService.processVerifiedEvent(receiptA.eventId(), scheduleId, payA.getId(), capA);
+            });
+
+            assertThat(pausedBeforeStageB.await(5, TimeUnit.SECONDS)).isTrue();
+            // Independent quarantine transaction wins while original is paused before Stage B.
+            boolean quarantined = executor.submit(() -> paymentEventReceiptService.markNeedsReview(receiptA.eventId()))
+                    .get(10, TimeUnit.SECONDS);
+            assertThat(quarantined).isTrue();
+            assertThat(jdbcTemplate.queryForObject("SELECT processing_status FROM payment_events WHERE id = ?",
+                    String.class, receiptA.eventId())).isEqualTo("FAILED_NEEDS_REVIEW");
+
+            resumeStageB.countDown();
+            BookingConfirmationService.ConfirmationResult resA = originalFuture.get(10, TimeUnit.SECONDS);
+            assertThat(resA).isEqualTo(BookingConfirmationService.ConfirmationResult.NEEDS_REVIEW);
+
+            assertThat(jdbcTemplate.queryForObject("SELECT processing_status FROM payment_events WHERE id = ?",
+                    String.class, receiptA.eventId())).isEqualTo("FAILED_NEEDS_REVIEW");
+            assertThat(jdbcTemplate.queryForObject("SELECT payment_id FROM payment_events WHERE id = ?",
+                    Long.class, receiptA.eventId())).isNull();
+            assertThat(jdbcTemplate.queryForObject("SELECT status FROM payments WHERE id = ?",
+                    String.class, payA.getId())).isEqualTo("PENDING");
+            assertThat(jdbcTemplate.queryForObject("SELECT status FROM bookings WHERE id = ?",
+                    String.class, bookingA.getId())).isEqualTo("DRAFT");
+            assertThat(jdbcTemplate.queryForObject("SELECT allocation_status FROM booking_seats WHERE id = ?",
+                    String.class, seatA.getId())).isEqualTo("HELD");
+
+            // --- Case B: Stage B holds schedule + event row locks and commits PROCESSED;
+            //             concurrent quarantine waits on MySQL InnoDB row lock and cannot downgrade. ---
+            Booking bookingB = bookingRepository.saveAndFlush(new Booking(
+                    "RV-3H-QB", bookingTokenService.sha256Hex(bookingTokenService.generateAccessToken()),
+                    schedule, BookingStatus.DRAFT, "qb@example.com", "+919000000302",
+                    new BigDecimal("699.00"), nowUtc, nowUtc.plus(15, ChronoUnit.MINUTES), true
+            ));
+            BookingPassenger pB = passengerRepository.saveAndFlush(
+                    new BookingPassenger(bookingB, "Rider QB", 30, PassengerGender.MALE)
+            );
+            BookingSeat seatB = bookingSeatRepository.saveAndFlush(
+                    new BookingSeat(bookingB, schedule, bus, l2, pB, new BigDecimal("699.00"), SeatAllocationStatus.HELD)
+            );
+            Payment payB = paymentRepository.saveAndFlush(new Payment(
+                    "PAY-MYSQL-QB-01", bookingB, "SIMULATED", "idem-qb-1", "2".repeat(64),
+                    new BigDecimal("699.00"), 69_900L, "INR", PaymentStatus.PENDING, nowUtc, true
+            ));
+            payB.setProviderOrderId("SIM_ORD_QB_1");
+            paymentRepository.saveAndFlush(payB);
+
+            VerifiedWebhookEvent capB = new VerifiedWebhookEvent(
+                    "SIMULATED", "evt-mysql-qb-1", ProviderEventType.CAPTURED,
+                    payB.getPaymentRef(), payB.getProviderOrderId(), "SIM_PAY_QB_1", 69_900L, "INR", nowUtc
+            );
+            PaymentEventReceiptService.ReceiptResult receiptB = paymentEventReceiptService.insertReceivedEvent(
+                    capB, PaymentCryptoAndMoney.sha256Hex("original-captured-b")
+            );
+
+            CountDownLatch stageBLocksHeld = new CountDownLatch(1);
+            CountDownLatch allowStageBCommit = new CountDownLatch(1);
+            TransactionTemplate tx = new TransactionTemplate(transactionManager);
+            tx.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+            Future<?> stageBFuture = executor.submit(() -> tx.executeWithoutResult(status -> {
+                scheduleRepository.findByIdForUpdate(scheduleId).orElseThrow();
+                PaymentEvent lockedEvent = paymentEventRepository.findByIdForUpdate(receiptB.eventId()).orElseThrow();
+                stageBLocksHeld.countDown();
+                try {
+                    assertThat(allowStageBCommit.await(10, TimeUnit.SECONDS)).isTrue();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(ex);
+                }
+                Payment p = paymentRepository.findById(payB.getId()).orElseThrow();
+                Booking b = bookingRepository.findById(bookingB.getId()).orElseThrow();
+                BookingSeat bs = bookingSeatRepository.findById(seatB.getId()).orElseThrow();
+                p.setStatus(PaymentStatus.CAPTURED, nowUtc);
+                p.setCapturedAtUtc(nowUtc);
+                b.setStatus(BookingStatus.CONFIRMED);
+                bs.setAllocationStatus(SeatAllocationStatus.CONFIRMED);
+                lockedEvent.setPayment(p);
+                lockedEvent.markProcessed(PaymentEventProcessingStatus.PROCESSED, nowUtc);
+                paymentRepository.saveAndFlush(p);
+                bookingRepository.saveAndFlush(b);
+                bookingSeatRepository.saveAndFlush(bs);
+                paymentEventRepository.saveAndFlush(lockedEvent);
+            }));
+
+            assertThat(stageBLocksHeld.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<Boolean> quarantineFuture = executor.submit(
+                    () -> paymentEventReceiptService.markNeedsReview(receiptB.eventId())
+            );
+            // Quarantine MUST wait behind Stage B's InnoDB row lock on payment_events.
+            Thread.sleep(250L);
+            assertThat(quarantineFuture.isDone()).isFalse();
+
+            allowStageBCommit.countDown();
+            stageBFuture.get(10, TimeUnit.SECONDS);
+            assertThat(quarantineFuture.get(10, TimeUnit.SECONDS)).isFalse();
+
+            assertThat(jdbcTemplate.queryForObject("SELECT processing_status FROM payment_events WHERE id = ?",
+                    String.class, receiptB.eventId())).isEqualTo("PROCESSED");
+            assertThat(jdbcTemplate.queryForObject("SELECT payment_id FROM payment_events WHERE id = ?",
+                    Long.class, receiptB.eventId())).isEqualTo(payB.getId());
+            assertThat(jdbcTemplate.queryForObject("SELECT status FROM payments WHERE id = ?",
+                    String.class, payB.getId())).isEqualTo("CAPTURED");
+            assertThat(jdbcTemplate.queryForObject("SELECT status FROM bookings WHERE id = ?",
+                    String.class, bookingB.getId())).isEqualTo("CONFIRMED");
+            assertThat(jdbcTemplate.queryForObject("SELECT allocation_status FROM booking_seats WHERE id = ?",
+                    String.class, seatB.getId())).isEqualTo("CONFIRMED");
         } finally {
             executor.shutdownNow();
             cleanupBookingsSince(beforeBookingIds, schedule);

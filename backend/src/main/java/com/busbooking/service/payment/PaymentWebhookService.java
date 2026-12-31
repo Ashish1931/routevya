@@ -102,9 +102,9 @@ public class PaymentWebhookService {
         }
 
         if (receipt.duplicate() && !digestsEqual(receipt.payloadSha256(), payloadSha256)) {
-            if (receipt.status() == PaymentEventProcessingStatus.RECEIVED) {
-                receiptService.markNeedsReview(receipt.eventId());
-            }
+            // Conditional atomic UPDATE ensures only RECEIVED can become FAILED_NEEDS_REVIEW;
+            // PROCESSED and IGNORED terminal audit states are never downgraded.
+            receiptService.markNeedsReview(receipt.eventId());
             logInvalidWebhookIfDue("Duplicate webhook event ID received with conflicting payload digest");
             return ConfirmationResult.NEEDS_REVIEW;
         }

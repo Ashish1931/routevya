@@ -47,6 +47,9 @@ import com.busbooking.service.BookingExpirySweepBatchService;
 import com.busbooking.service.BookingExpirySweepService;
 import com.busbooking.service.payment.BookingConfirmationService;
 import com.busbooking.service.payment.PaymentCryptoAndMoney;
+import com.busbooking.service.payment.PaymentEventReceiptService;
+import com.busbooking.service.payment.PaymentProviderAdapter.ProviderEventType;
+import com.busbooking.service.payment.PaymentProviderAdapter.VerifiedWebhookEvent;
 import com.busbooking.service.payment.SimulatedSandboxPaymentProvider;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -111,6 +114,8 @@ class PaymentApiIntegrationTest {
     @Autowired private PaymentRepository paymentRepository;
     @Autowired private PaymentEventRepository eventRepository;
     @Autowired private BookingExpirySweepBatchService sweepBatchService;
+    @Autowired private PaymentEventReceiptService receiptService;
+    @Autowired private BookingConfirmationService confirmationService;
     @Autowired private JdbcTemplate jdbcTemplate;
 
     private MockMvc mockMvc;
@@ -519,6 +524,60 @@ class PaymentApiIntegrationTest {
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
                 .andExpect(jsonPath("$.code", is("SEAT_HOLD_INVALID")));
         assertThat(paymentRepository.count()).isZero();
+    }
+
+    @Test
+    void quarantinedEventCannotProceedIntoStageBAndProcessedEventCannotBeDowngraded() throws Exception {
+        String token = createDraft(l1, "race@example.com", "+919777777771");
+        JsonNode p1 = initiate(token, "idem-race-1", "UPI");
+        String ref1 = p1.get("paymentRef").asString();
+        String ord1 = p1.get("providerOrderId").asString();
+        Payment payment = paymentRepository.findByPaymentRef(ref1).orElseThrow();
+        Long bookingId = payment.getBooking().getId();
+
+        // Case A: Original valid CAPTURED webhook persisted RECEIVED receipt, paused before Stage B.
+        String originalCaptured = webhookBody("evt-race-q", "CAPTURED", ref1, ord1, "SIM_PAY_RQ", 69900L);
+        PaymentEventReceiptService.ReceiptResult receipt = receiptService.insertReceivedEvent(
+                new VerifiedWebhookEvent("SIMULATED", "evt-race-q", ProviderEventType.CAPTURED,
+                        ref1, ord1, "SIM_PAY_RQ", 69900L, "INR", clock.instant()),
+                PaymentCryptoAndMoney.sha256Hex(originalCaptured.getBytes(StandardCharsets.UTF_8))
+        );
+
+        // Conflicting signed duplicate arrives and quarantines the receipt BEFORE original enters Stage B.
+        String conflictingFailed = webhookBody("evt-race-q", "FAILED", ref1, ord1, "SIM_PAY_RQ", 69900L);
+        postSignedWebhook(conflictingFailed).andExpect(status().isOk());
+        assertThat(eventRepository.findById(receipt.eventId()).orElseThrow().getProcessingStatus())
+                .isEqualTo(PaymentEventProcessingStatus.FAILED_NEEDS_REVIEW);
+
+        // Original request resumes into Stage B -> MUST return NEEDS_REVIEW with ZERO state mutations.
+        BookingConfirmationService.ConfirmationResult stageBResult = confirmationService.processVerifiedEvent(
+                receipt.eventId(),
+                schedule.getId(),
+                payment.getId(),
+                new VerifiedWebhookEvent("SIMULATED", "evt-race-q", ProviderEventType.CAPTURED,
+                        ref1, ord1, "SIM_PAY_RQ", 69900L, "INR", clock.instant())
+        );
+        assertThat(stageBResult).isEqualTo(BookingConfirmationService.ConfirmationResult.NEEDS_REVIEW);
+
+        PaymentEvent afterRace = eventRepository.findById(receipt.eventId()).orElseThrow();
+        assertThat(afterRace.getProcessingStatus()).isEqualTo(PaymentEventProcessingStatus.FAILED_NEEDS_REVIEW);
+        assertThat(afterRace.getPayment()).isNull();
+        assertThat(paymentRepository.findByPaymentRef(ref1).orElseThrow().getStatus()).isEqualTo(PaymentStatus.PENDING);
+        assertThat(bookingRepository.findById(bookingId).orElseThrow().getStatus()).isEqualTo(BookingStatus.DRAFT);
+        assertThat(bookingSeatRepository.findByBooking_Id(bookingId))
+                .allMatch(seat -> seat.getAllocationStatus() == SeatAllocationStatus.HELD);
+
+        // Case B: Legitimate event commits PROCESSED first -> subsequent quarantine attempt is a no-op.
+        String validBody = webhookBody("evt-race-win", "CAPTURED", ref1, ord1, "SIM_PAY_RW", 69900L);
+        postSignedWebhook(validBody).andExpect(status().isOk());
+        PaymentEvent processed = eventRepository.findByProviderAndProviderEventId("SIMULATED", "evt-race-win").orElseThrow();
+        assertThat(processed.getProcessingStatus()).isEqualTo(PaymentEventProcessingStatus.PROCESSED);
+
+        boolean downgraded = receiptService.markNeedsReview(processed.getId());
+        assertThat(downgraded).isFalse();
+        assertThat(eventRepository.findById(processed.getId()).orElseThrow().getProcessingStatus())
+                .isEqualTo(PaymentEventProcessingStatus.PROCESSED);
+        assertThat(bookingRepository.findById(bookingId).orElseThrow().getStatus()).isEqualTo(BookingStatus.CONFIRMED);
     }
 
     private String createDraft(Seat seat, String email, String phone) throws Exception {
