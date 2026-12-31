@@ -28,7 +28,8 @@ public class InMemoryRateLimiter {
         DRAFT_CREATION,
         DRAFT_RETRIEVAL,
         PAYMENT_INITIATION,
-        PAYMENT_STATUS
+        PAYMENT_STATUS,
+        PAYMENT_WEBHOOK
     }
 
     private final Clock clock;
@@ -42,6 +43,7 @@ public class InMemoryRateLimiter {
         buckets.put(Bucket.DRAFT_RETRIEVAL, new BucketState(properties.draftRetrieval()));
         buckets.put(Bucket.PAYMENT_INITIATION, new BucketState(properties.draftCreation()));
         buckets.put(Bucket.PAYMENT_STATUS, new BucketState(properties.draftRetrieval()));
+        buckets.put(Bucket.PAYMENT_WEBHOOK, new BucketState(properties.paymentWebhook()));
     }
 
     public RateLimitDecision tryAcquire(Bucket bucket, String clientIp) {

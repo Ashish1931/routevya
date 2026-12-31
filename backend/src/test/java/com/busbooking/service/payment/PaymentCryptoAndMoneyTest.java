@@ -44,7 +44,7 @@ class PaymentCryptoAndMoneyTest {
     @Test
     void verifiesWebhookHmacAndReplayWindowAgainstExactRawBytes() {
         PaymentProperties props = new PaymentProperties(
-                "SIMULATED", true, SECRET, Duration.ofMinutes(5), Duration.ZERO
+                "SIMULATED", true, SECRET, Duration.ofMinutes(5), Duration.ZERO, 65_536
         );
         SimulatedSandboxPaymentProvider provider = new SimulatedSandboxPaymentProvider(
                 props, new ObjectMapper(), Clock.fixed(FIXED_NOW, ZoneOffset.UTC)

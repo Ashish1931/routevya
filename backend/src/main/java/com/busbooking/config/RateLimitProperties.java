@@ -18,11 +18,13 @@ public record RateLimitProperties(
         int maxTrackedClients,
         List<String> trustedProxies,
         EndpointLimit draftCreation,
-        EndpointLimit draftRetrieval
+        EndpointLimit draftRetrieval,
+        EndpointLimit paymentWebhook
 ) {
     public static final int DEFAULT_MAX_TRACKED_CLIENTS = 10_000;
     public static final EndpointLimit DEFAULT_DRAFT_CREATION = new EndpointLimit(5, Duration.ofMinutes(1));
     public static final EndpointLimit DEFAULT_DRAFT_RETRIEVAL = new EndpointLimit(30, Duration.ofMinutes(1));
+    public static final EndpointLimit DEFAULT_PAYMENT_WEBHOOK = new EndpointLimit(60, Duration.ofMinutes(1));
 
     public RateLimitProperties {
         if (maxTrackedClients <= 0) {
@@ -36,6 +38,7 @@ public record RateLimitProperties(
                         .toList();
         draftCreation = draftCreation == null ? DEFAULT_DRAFT_CREATION : draftCreation;
         draftRetrieval = draftRetrieval == null ? DEFAULT_DRAFT_RETRIEVAL : draftRetrieval;
+        paymentWebhook = paymentWebhook == null ? DEFAULT_PAYMENT_WEBHOOK : paymentWebhook;
     }
 
     public record EndpointLimit(int maxRequests, Duration window) {

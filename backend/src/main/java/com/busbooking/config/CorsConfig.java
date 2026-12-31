@@ -36,7 +36,8 @@ public class CorsConfig implements WebMvcConfigurer {
                 .addPathPatterns(
                         BookingRateLimitInterceptor.DRAFT_CREATION_PATH,
                         BookingRateLimitInterceptor.DRAFT_RETRIEVAL_PATH,
-                        BookingRateLimitInterceptor.PAYMENT_PATH
+                        BookingRateLimitInterceptor.PAYMENT_PATH,
+                        BookingRateLimitInterceptor.PAYMENT_WEBHOOK_PREFIX + "*"
                 );
     }
 

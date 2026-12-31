@@ -32,7 +32,8 @@ class InMemoryRateLimiterTest {
                 100,
                 List.of(),
                 new EndpointLimit(2, Duration.ofSeconds(60)),
-                new EndpointLimit(3, Duration.ofSeconds(60))
+                new EndpointLimit(3, Duration.ofSeconds(60)),
+                new EndpointLimit(4, Duration.ofSeconds(60))
         );
         InMemoryRateLimiter limiter = new InMemoryRateLimiter(props, clock);
 
@@ -61,7 +62,8 @@ class InMemoryRateLimiterTest {
                 100,
                 List.of(),
                 new EndpointLimit(1, Duration.ofMinutes(1)),
-                new EndpointLimit(2, Duration.ofMinutes(1))
+                new EndpointLimit(2, Duration.ofMinutes(1)),
+                new EndpointLimit(3, Duration.ofMinutes(1))
         );
         InMemoryRateLimiter limiter = new InMemoryRateLimiter(props, clock);
 
@@ -84,6 +86,7 @@ class InMemoryRateLimiterTest {
                 true,
                 3,
                 List.of(),
+                new EndpointLimit(2, Duration.ofMinutes(1)),
                 new EndpointLimit(2, Duration.ofMinutes(1)),
                 new EndpointLimit(2, Duration.ofMinutes(1))
         );
@@ -131,6 +134,7 @@ class InMemoryRateLimiterTest {
                 true,
                 100,
                 List.of(),
+                new EndpointLimit(maxRequests, Duration.ofMinutes(1)),
                 new EndpointLimit(maxRequests, Duration.ofMinutes(1)),
                 new EndpointLimit(maxRequests, Duration.ofMinutes(1))
         );

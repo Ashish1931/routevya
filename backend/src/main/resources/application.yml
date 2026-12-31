@@ -54,6 +54,9 @@ app:
     draft-retrieval:
       max-requests: ${RATE_LIMIT_DRAFT_RETRIEVAL_MAX_REQUESTS:30}
       window: ${RATE_LIMIT_DRAFT_RETRIEVAL_WINDOW:PT1M}
+    payment-webhook:
+      max-requests: ${RATE_LIMIT_PAYMENT_WEBHOOK_MAX_REQUESTS:60}
+      window: ${RATE_LIMIT_PAYMENT_WEBHOOK_WINDOW:PT1M}
   payment:
     # Provider-neutral payment configuration. Sandbox/simulated payment is DISABLED by default
     # and MUST remain disabled whenever SPRING_PROFILES_ACTIVE=prod (regardless of APP_DATA_MODE).
@@ -62,6 +65,7 @@ app:
     webhook-secret: ${PAYMENT_WEBHOOK_SECRET:}
     webhook-max-skew: ${PAYMENT_WEBHOOK_MAX_SKEW:PT5M}
     min-checkout-buffer: ${PAYMENT_MIN_CHECKOUT_BUFFER:PT0S}
+    max-webhook-body-bytes: ${PAYMENT_MAX_WEBHOOK_BODY_BYTES:65536}
   sample-seed:
     refresh-enabled: false
     days-ahead: 3

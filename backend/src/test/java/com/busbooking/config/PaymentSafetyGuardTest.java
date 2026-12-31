@@ -19,7 +19,7 @@ class PaymentSafetyGuardTest {
         MockEnvironment devEnv = new MockEnvironment().withProperty("app.data-mode", "SAMPLE");
         devEnv.setActiveProfiles("dev");
         PaymentProperties props = new PaymentProperties(
-                "SIMULATED", true, "dev-secret", Duration.ofMinutes(5), Duration.ZERO
+                "SIMULATED", true, "dev-secret", Duration.ofMinutes(5), Duration.ZERO, 65_536
         );
         new PaymentSafetyGuard(devEnv, props).afterPropertiesSet();
     }
@@ -30,7 +30,7 @@ class PaymentSafetyGuardTest {
             MockEnvironment prodEnv = new MockEnvironment().withProperty("app.data-mode", dataMode);
             prodEnv.setActiveProfiles("prod");
             PaymentProperties props = new PaymentProperties(
-                    "", true, "some-secret", Duration.ofMinutes(5), Duration.ZERO
+                    "", true, "some-secret", Duration.ofMinutes(5), Duration.ZERO, 65_536
             );
             assertThatThrownBy(() -> new PaymentSafetyGuard(prodEnv, props).afterPropertiesSet())
                     .isInstanceOf(IllegalStateException.class)
@@ -43,7 +43,7 @@ class PaymentSafetyGuardTest {
         MockEnvironment prodEnv = new MockEnvironment().withProperty("app.data-mode", "SAMPLE");
         prodEnv.setActiveProfiles("prod");
         PaymentProperties props = new PaymentProperties(
-                "SIMULATED", false, "", Duration.ofMinutes(5), Duration.ZERO
+                "SIMULATED", false, "", Duration.ofMinutes(5), Duration.ZERO, 65_536
         );
         assertThatThrownBy(() -> new PaymentSafetyGuard(prodEnv, props).afterPropertiesSet())
                 .isInstanceOf(IllegalStateException.class)
@@ -55,7 +55,7 @@ class PaymentSafetyGuardTest {
         MockEnvironment prodEnv = new MockEnvironment();
         prodEnv.setActiveProfiles("prod");
         PaymentProperties props = new PaymentProperties(
-                "", false, "", Duration.ofMinutes(5), Duration.ZERO
+                "", false, "", Duration.ofMinutes(5), Duration.ZERO, 65_536
         );
         new PaymentSafetyGuard(prodEnv, props).afterPropertiesSet();
     }
@@ -65,7 +65,7 @@ class PaymentSafetyGuardTest {
         MockEnvironment devEnv = new MockEnvironment();
         devEnv.setActiveProfiles("dev");
         PaymentProperties props = new PaymentProperties(
-                "SIMULATED", true, "   ", Duration.ofMinutes(5), Duration.ZERO
+                "SIMULATED", true, "   ", Duration.ofMinutes(5), Duration.ZERO, 65_536
         );
         assertThatThrownBy(() -> new PaymentSafetyGuard(devEnv, props).afterPropertiesSet())
                 .isInstanceOf(IllegalStateException.class)
@@ -76,7 +76,7 @@ class PaymentSafetyGuardTest {
     void simulatedProviderBeanIsNeverRegisteredUnderProdProfile() {
         new ApplicationContextRunner()
                 .withBean(PaymentProperties.class, () -> new PaymentProperties(
-                        "SIMULATED", true, "test-secret", Duration.ofMinutes(5), Duration.ZERO
+                        "SIMULATED", true, "test-secret", Duration.ofMinutes(5), Duration.ZERO, 65_536
                 ))
                 .withBean(ObjectMapper.class, ObjectMapper::new)
                 .withBean(Clock.class, () -> Clock.systemUTC())

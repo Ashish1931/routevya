@@ -1,6 +1,9 @@
 package com.busbooking.service.payment;
 
+import com.busbooking.config.PaymentProperties;
+import com.busbooking.controller.PaymentWebhookController;
 import com.busbooking.entity.enums.PaymentEventProcessingStatus;
+import com.busbooking.exception.PayloadTooLargeException;
 import com.busbooking.exception.ResourceNotFoundException;
 import com.busbooking.exception.UnauthorizedException;
 import com.busbooking.service.payment.BookingConfirmationService.ConfirmationResult;
@@ -44,6 +47,7 @@ public class PaymentWebhookService {
     private final PaymentEventReceiptService receiptService;
     private final PaymentScheduleLookupService scheduleLookupService;
     private final BookingConfirmationService confirmationService;
+    private final PaymentProperties paymentProperties;
     private final Clock clock;
 
     private Instant invalidLogWindowStart;
@@ -54,16 +58,27 @@ public class PaymentWebhookService {
             PaymentEventReceiptService receiptService,
             PaymentScheduleLookupService scheduleLookupService,
             BookingConfirmationService confirmationService,
+            PaymentProperties paymentProperties,
             Clock clock
     ) {
         this.adapters = adapters;
         this.receiptService = receiptService;
         this.scheduleLookupService = scheduleLookupService;
         this.confirmationService = confirmationService;
+        this.paymentProperties = paymentProperties;
         this.clock = clock;
     }
 
     public ConfirmationResult handleWebhook(String providerPath, byte[] rawBody, Map<String, String> headers) {
+        // Defense-in-depth size guard BEFORE provider lookup, HMAC, JSON parsing, or DB persistence.
+        if (rawBody != null && rawBody.length > paymentProperties.maxWebhookBodyBytes()) {
+            logInvalidWebhookIfDue("Rejected oversized payment webhook payload");
+            throw new PayloadTooLargeException(
+                    PaymentWebhookController.PAYLOAD_TOO_LARGE_CODE,
+                    PaymentWebhookController.PAYLOAD_TOO_LARGE_MESSAGE
+            );
+        }
+
         PaymentProviderAdapter adapter = findAdapter(providerPath)
                 .orElseThrow(() -> new ResourceNotFoundException("PAYMENT_PROVIDER_NOT_FOUND", "Payment provider not found."));
 

@@ -33,7 +33,8 @@ class BookingRateLimitLogTest {
                 100,
                 List.of(),
                 new EndpointLimit(1, Duration.ofMinutes(1)),
-                new EndpointLimit(1, Duration.ofMinutes(1))
+                new EndpointLimit(1, Duration.ofMinutes(1)),
+                new EndpointLimit(2, Duration.ofMinutes(1))
         );
         BookingRateLimitInterceptor interceptor = new BookingRateLimitInterceptor(
                 props,

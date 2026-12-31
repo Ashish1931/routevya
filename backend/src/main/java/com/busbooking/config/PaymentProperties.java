@@ -16,11 +16,13 @@ public record PaymentProperties(
         boolean sandboxEnabled,
         String webhookSecret,
         Duration webhookMaxSkew,
-        Duration minCheckoutBuffer
+        Duration minCheckoutBuffer,
+        int maxWebhookBodyBytes
 ) {
     public static final String SIMULATED_PROVIDER_CODE = "SIMULATED";
     public static final Duration DEFAULT_WEBHOOK_MAX_SKEW = Duration.ofMinutes(5);
     public static final Duration DEFAULT_MIN_CHECKOUT_BUFFER = Duration.ZERO;
+    public static final int DEFAULT_MAX_WEBHOOK_BODY_BYTES = 65_536;
 
     public PaymentProperties {
         provider = (provider == null || provider.isBlank()) ? "" : provider.trim();
@@ -31,5 +33,8 @@ public record PaymentProperties(
         minCheckoutBuffer = (minCheckoutBuffer == null || minCheckoutBuffer.isNegative())
                 ? DEFAULT_MIN_CHECKOUT_BUFFER
                 : minCheckoutBuffer;
+        if (maxWebhookBodyBytes <= 0) {
+            maxWebhookBodyBytes = DEFAULT_MAX_WEBHOOK_BODY_BYTES;
+        }
     }
 }

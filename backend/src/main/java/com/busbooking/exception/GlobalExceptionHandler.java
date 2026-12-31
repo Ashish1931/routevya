@@ -92,6 +92,11 @@ public class GlobalExceptionHandler {
         return buildCodedError(HttpStatus.UNAUTHORIZED, "Unauthorized", ex.getCode(), ex.getMessage());
     }
 
+    @ExceptionHandler(PayloadTooLargeException.class)
+    public ResponseEntity<Map<String, Object>> handlePayloadTooLarge(PayloadTooLargeException ex) {
+        return buildCodedError(HttpStatus.valueOf(413), "Payload Too Large", ex.getCode(), ex.getMessage());
+    }
+
     @ExceptionHandler(MissingRequestHeaderException.class)
     public ResponseEntity<Map<String, Object>> handleMissingHeader(MissingRequestHeaderException ex) {
         if ("X-Booking-Token".equalsIgnoreCase(ex.getHeaderName())) {
