@@ -88,6 +88,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -1241,12 +1242,17 @@ class MySqlSchemaIntegrationTest {
                     new BigDecimal("699.00"), 69_900L, "INR", PaymentStatus.INITIATED, fixedNow, true
             ))).isInstanceOf(DataIntegrityViolationException.class);
 
-            // Mismatched amount_paise vs amount_inr rejected by chk_payments_amount_consistency
+            // Mismatched amount_paise vs amount_inr rejected by chk_payments_amount_consistency (MySQL error 3819)
             assertThatThrownBy(() -> jdbcTemplate.update(
                     "INSERT INTO payments (payment_ref, booking_id, provider, idempotency_key, request_fingerprint, amount_inr, amount_paise, currency, status, created_at_utc, updated_at_utc, is_sample) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     "PAY-MYSQL-BADAMT", bookingA.getId(), "SIMULATED", "idem-bad", "c".repeat(64),
                     new BigDecimal("699.00"), 100L, "INR", "FAILED", fixedNow, fixedNow, true
-            )).isInstanceOf(DataIntegrityViolationException.class);
+            )).isInstanceOf(UncategorizedSQLException.class)
+                    .satisfies(ex -> {
+                        UncategorizedSQLException sqlEx = (UncategorizedSQLException) ex;
+                        assertThat(sqlEx.getSQLException().getErrorCode()).isEqualTo(3819);
+                        assertThat(sqlEx.getMessage()).contains("chk_payments_amount_consistency");
+                    });
 
             // 2. Concurrent confirmation of the same event serializes on bus_schedules lock FIRST
             PaymentEvent eventA = paymentEventRepository.saveAndFlush(new PaymentEvent(
