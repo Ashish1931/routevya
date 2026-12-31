@@ -14,7 +14,7 @@ This ADR defines the technical and business architecture for moving a Routevya b
 It explicitly answers:
 1. What a successful booking means vs. a draft, a payment authorization, or a captured payment.
 2. When a `HELD` seat becomes `CONFIRMED` — and why payment success never automatically overrides seat validity.
-3. Which business payment models are viable and which decisions still require project-owner approval.
+3. Which business payment model planning default applies (recorded in [PRODUCT_BUSINESS_DECISIONS.md](PRODUCT_BUSINESS_DECISIONS.md)) and which commercial, legal, tax, and provider details remain open for future production.
 4. How payment-provider events are authenticated, deduplicated, and processed out of order.
 5. How payment-versus-expiry races are resolved safely without double-booking or silent confirmation.
 6. How future Open Agentic Web (WWAW) interactions stay authorized, auditable, and secret-free.
@@ -29,7 +29,7 @@ It explicitly answers:
 | Phase 3D Booking Draft Creation & Holds | **Implemented** | `POST /api/v1/bookings/drafts`, 15-min `HELD` holds, lock-first `PESSIMISTIC_WRITE`, 3-attempt collision retry |
 | Phase 3E Booking Draft Retrieval | **Implemented** | `GET /api/v1/bookings/current` (`X-Booking-Token`, masked PII, generic `404`, `Cache-Control: no-store`) |
 | Phase 3F Security & Operational Hardening | **Implemented** | `application-prod.yml`, safe `prod` logging, per-IP bounded rate limiting, `FOR UPDATE SKIP LOCKED` expiry sweep |
-| Payment initiation & provider adapter | **Proposed — Not Implemented** | Phase 3H+ (pending owner decisions) |
+| Payment initiation & provider adapter | **Proposed — Not Implemented** | Phase 3H+ (planning defaults in [PRODUCT_BUSINESS_DECISIONS.md](PRODUCT_BUSINESS_DECISIONS.md)) |
 | Webhook verification & idempotent event ingestion | **Proposed — Not Implemented** | Phase 3H+ |
 | Authoritative booking confirmation | **Proposed — Not Implemented** | Phase 3H+ |
 | Cancellation & refund workflows | **Proposed — Not Implemented** | Separate future milestone |
@@ -63,7 +63,7 @@ Verified directly against `development` (`56229d6`) after merging PR #7:
 
 ## 3. Business Payment Model Comparison
 
-Routevya currently has **no** operator payment agreements and **no** live payment-provider integration. The project owner has not yet selected a final business model.
+Routevya currently has **no** operator payment agreements and **no** live payment-provider integration. The owner has selected **Option 1 — Mandatory Online Payment** as Routevya's intended production planning model (recorded in [PRODUCT_BUSINESS_DECISIONS.md](PRODUCT_BUSINESS_DECISIONS.md)). The January 2027 hackathon implementation will use **simulated payment only**, and **no real payment provider has been selected**. This planning selection does not mean a production payment gateway or merchant relationship has been implemented or approved. The comparison table below is retained as historical rationale, not as pending owner alternatives.
 
 | Criterion | Option 1: Mandatory Online Payment | Option 2: Pay at Boarding / Operator | Option 3: Hybrid (Per Operator/Route) |
 | --- | --- | --- | --- |
@@ -77,12 +77,13 @@ Routevya currently has **no** operator payment agreements and **no** live paymen
 
 ---
 
-## 4. Recommended Payment Model
+## 4. Selected Payment Model Planning Default
 
-**Technical recommendation (subject to project-owner approval):**
-- Adopt **Option 1 — Mandatory Online Payment** as the architectural baseline, implemented strictly behind a **provider-neutral `PaymentProviderAdapter` interface**.
-- During development and the Open Agentic Web Challenge (deadline **January 11, 2027**, zero-cost constraint), implement a **`SimulatedSandboxPaymentProvider`** gated strictly to non-production profiles (`dev` / `test` / explicitly flagged `SAMPLE` demo mode) that exercises the **exact same signed-webhook, idempotency, and confirmation code paths** without processing real money or purchasing paid services.
-- Defer real live payment gateway onboarding (e.g., Razorpay/Stripe/etc.) until explicit owner approval, legal/KYC setup, and real operator agreements exist.
+**Owner-selected planning default (see [PRODUCT_BUSINESS_DECISIONS.md](PRODUCT_BUSINESS_DECISIONS.md)):**
+- **Intended production model:** Mandatory online payment before booking confirmation (**Option 1**). A `DRAFT` booking or temporary hold is not a confirmed booking, and a browser redirect never proves payment.
+- **January 2027 hackathon scope:** Simulated payment only via a **`SimulatedSandboxPaymentProvider`**, gated strictly to explicitly permitted non-production profiles (`dev` / `test` / `SAMPLE` demo mode) and failing safely if accidentally configured for production. It exercises the **same signed-webhook, idempotency, and lock-first confirmation code paths** without processing real money or purchasing paid services. **Simulated payment is not equivalent to a real financial transaction.**
+- **Real payment gateway:** **Not selected** and **not part of hackathon scope**. Live gateway onboarding, commercial terms, KYC/merchant setup, and operator agreements are deferred to future production validation.
+- **Provider architecture:** Retain the provider-neutral **`PaymentProviderAdapter`** interface so an approved real provider can be added later without rewriting the booking lifecycle.
 - Leave `payment_mode` extensible as a future column/enum if Option 3 (Hybrid) is ever needed later — without building speculative dual-lifecycle logic now.
 
 **Why not Option 2 or Option 3 today?**
@@ -91,18 +92,20 @@ Routevya currently has **no** operator payment agreements and **no** live paymen
 
 ---
 
-## 5. Decisions Requiring Project-Owner Approval
+## 5. Remaining Production Decisions and Validation
 
-The owner's selected planning defaults (strictly separating intended production policy, the simulated-only January 2027 hackathon scope boundary, and provisional commercial/legal/tax items) are now recorded in [PRODUCT_BUSINESS_DECISIONS.md](PRODUCT_BUSINESS_DECISIONS.md). The eight tracked decision areas remain:
+The eight planning defaults — separating intended production policy, the simulated-payment-only January 2027 hackathon scope boundary, and provisional commercial/legal/tax items — are recorded in [PRODUCT_BUSINESS_DECISIONS.md](PRODUCT_BUSINESS_DECISIONS.md). The table below summarizes what is agreed versus what remains open for future production validation:
 
-1. **Final business payment model:** Mandatory online payment (recommended), pay at boarding, or hybrid.
-2. **Payment provider selection:** No gateway is chosen yet. Requires explicit approval of vendor, fee structure, KYC/merchant account, and sandbox/production credentials.
-3. **Hold extension policy during checkout:** Keep strict 15-minute window (recommended) vs. bounded one-time grace extension (e.g., `+5 min`, capped) when payment is initiated.
-4. **Late-capture remedy (paid after expiry & seat sold):** Automatic full refund vs. manual ops review vs. offering an alternate seat (default safety rule in Section 12 forbids double-booking regardless).
-5. **Cancellation & refund fee schedule:** Cutoff hours, percentage fees, partial refund rules, and operator-cancellation compensation policy.
-6. **Tax / convenience fee / rounding rules:** Whether `total_amount_inr` remains strictly `base_fare_inr * seats` or adds GST/platform fees (authoritative breakdown must remain server-computed).
-7. **Challenge demo mode:** Whether the January 2027 hackathon demo uses a clearly labeled `SAMPLE` simulated payment flow (recommended, zero cost, zero real funds) vs. a gateway test-mode sandbox.
-8. **User accounts / authentication timeline:** Whether post-confirmation booking access continues using high-entropy opaque tokens or moves to authenticated customer accounts.
+| Decision | Current agreed planning position | What remains open |
+| --- | --- | --- |
+| 1. Business payment model | Mandatory online payment for intended production | No further model selection required for current scope |
+| 2. Payment provider | No real provider selected | Vendor, fees, KYC, settlement, onboarding and explicit future approval |
+| 3. Seat-hold duration | Strict 15-minute hold; no demo extension | Re-evaluate only if real provider checkout timing justifies a future change |
+| 4. Late payment capture | Record verified capture; never confirm expired booking; full refund obligation | Provider-specific refund execution, retries and operational handling |
+| 5. Cancellation and refunds | Transparent, operator-aware policy direction | Exact customer cancellation cutoffs, percentages, processing rules and legal/operator validation |
+| 6. Taxes and convenience fees | Transparent pricing; no arbitrary demo fees | Production tax treatment, fee structure and accounting validation |
+| 7. Hackathon demo mode | Simulated payment only; no real gateway | Implementation and verification of the simulated provider in its approved phase |
+| 8. Customer accounts and authentication | Guest booking first for hackathon; accounts deferred | Future account product design and authentication roadmap |
 
 ---
 
@@ -282,8 +285,8 @@ flowchart LR
 
 **`CAPTURED` payment NEVER silently confirms an expired booking or steals a seat from Customer B.**
 
-- **Hold lifetime rule (recommended):** Payment initiation is permitted only while `booking.status == DRAFT` AND `expiresAtUtc > nowUtc + minCheckoutBuffer` (e.g., configurable `PT2M` buffer, or strict `expiresAtUtc > nowUtc` pending owner decision).
-- **Should `PENDING` payment extend expiry?** Default recommendation: **No silent indefinite extension** (prevents attackers from locking seats forever by opening abandoned checkout tabs). If the owner wants a grace window (Decision #3), cap it strictly to a **single bounded extension** (e.g., `max +5 minutes`, never repeatable).
+- **Hold lifetime rule:** Payment initiation is permitted only while `booking.status == DRAFT` AND `expiresAtUtc > nowUtc` (with an optional configurable `minCheckoutBuffer`, e.g., `PT2M`, evaluated during Phase 3H implementation).
+- **No automatic hold extension in hackathon scope:** Per Decision #3 in [PRODUCT_BUSINESS_DECISIONS.md](PRODUCT_BUSINESS_DECISIONS.md), the strict 15-minute hold has **no** automatic demo extension and repeated payment attempts must never extend a hold indefinitely. Re-evaluate only if real provider checkout timing later justifies a bounded change.
 - **Expiry sweep interaction (Phase 3H extension):** `BookingExpirySweepBatchService` (and lazy reconciliation in `BookingDraftAttemptService`) continues to acquire `bus_schedules` FIRST (`FOR UPDATE SKIP LOCKED` in the sweep; `PESSIMISTIC_WRITE` in draft writes and confirmation) in ascending `schedule_id` order. When Phase 3H introduces the `payments` table, expiring a `DRAFT` booking inside that same schedule-locked transaction MUST atomically:
   1. Transition `INITIATED` and `PENDING` payment attempts belonging to that booking to `CANCELLED`.
   2. Transition the booking to `EXPIRED`.
@@ -333,7 +336,7 @@ To strictly preserve Routevya's **lock-first invariant** under MySQL 8.4 InnoDB 
       - `failure_reason = 'CAPTURED_AFTER_HOLD_EXPIRY'` (when hold expired or seat was released/rebooked), or
       - `failure_reason = 'CAPTURED_BOOKING_INELIGIBLE'` (when booking/schedule is cancelled or otherwise ineligible).
     - Preserve provider transaction reference (`provider_payment_id`), `captured_at_utc`, and full audit history.
-    - Flush and mark `payment_events` `PROCESSED` (`processed_at_utc = nowUtc`) atomically in the same transaction (for automatic refund or manual ops review per owner Decision #4).
+    - Flush and mark `payment_events` `PROCESSED` (`processed_at_utc = nowUtc`) atomically in the same transaction (full refund obligation per Decision #4 in [PRODUCT_BUSINESS_DECISIONS.md](PRODUCT_BUSINESS_DECISIONS.md); provider-specific refund execution, retries, and operational handling remain future production work).
     - Commit! *(Because both Outcome A and Outcome B commit `CAPTURED` / `REFUND_PENDING` together with `payment_events.processing_status = 'PROCESSED'`, verified customer payments are never rolled back or lost!)*
 
 *Storage-engine backstop:* Existing `UNIQUE(schedule_id, seat_id, active_flag)` and `UNIQUE(passenger_id, active_passenger_flag)` remain completely intact and unchanged.
@@ -374,7 +377,7 @@ To strictly preserve Routevya's **lock-first invariant** under MySQL 8.4 InnoDB 
 
 ## 14. Cancellation and Refund Boundaries (Separate Future Milestone)
 
-Detailed cancellation fees and refund windows remain unresolved project-owner decisions (Section 5). Architectural boundaries:
+Exact customer cancellation cutoffs, percentages, processing rules, and operator-specific exceptions remain provisional future production validation items (see Decision #5 in [PRODUCT_BUSINESS_DECISIONS.md](PRODUCT_BUSINESS_DECISIONS.md) and Section 5 above). Architectural boundaries:
 - **Eligibility:** Separate policy evaluator checks `booking.status`, `schedule.departureAtUtc - nowUtc`, and operator-cancellation flag.
 - **Booking & seat transition:** `CONFIRMED → CANCELLED` (and `DRAFT → CANCELLED`) releases `booking_seats` to `RELEASED` (`active_flag = NULL`) inside the schedule-locked transaction.
 - **Refund initiation:** Separate `refunds` record with unique `(payment_id, idempotency_key)` prevents double refunds; tracks `REFUND_PENDING → REFUNDED` (or `FAILED` for manual review). Full vs. partial refunds deferred until policy approval.
@@ -478,7 +481,7 @@ Preserve `V1__init_baseline.sql` and `V2__create_booking_schema.sql` **completel
 
 ## 20. Future Implementation Milestones (Pending Approval)
 
-1. **Phase 3H — Payment Foundation & Sandbox Flow** *(next, after owner decisions in Section 5)*: `V3` migration (`payments`, `payment_events`), `PaymentProviderAdapter`, `SimulatedSandboxPaymentProvider` (dev/test only), payment initiation/status/signed-webhook APIs, `BookingConfirmationService`, concurrency & late-capture MySQL 8.4 tests.
+1. **Phase 3H — Payment Foundation & Sandbox Flow** *(next, following the planning defaults recorded in [PRODUCT_BUSINESS_DECISIONS.md](PRODUCT_BUSINESS_DECISIONS.md), once authorized)*: `V3` migration (`payments`, `payment_events`), `PaymentProviderAdapter`, `SimulatedSandboxPaymentProvider` (dev/test only, fail-safe disabled in production), payment initiation/status/signed-webhook APIs, `BookingConfirmationService`, concurrency & late-capture MySQL 8.4 tests.
 2. **Phase 4 — Frontend Booking Flow**: Search → Seat Map → Draft Hold → Checkout UI → Confirmation status polling (keeping `X-Booking-Token` in ephemeral memory/session state).
 3. **Phase 5 — Open Agentic Web Layer**: `agent-manifest.json`, HOCON/JSON network, `website_*` discovery/draft tools with explicit human authorization gates.
 4. **Phase 6 — Production Hardening, Cancellation/Refunds & Live Gateway** *(only with explicit approval & operator agreements)*: Real gateway adapter, cancellation/refund policies, distributed rate limiting, TLS/cloud deployment.
