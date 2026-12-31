@@ -52,6 +52,11 @@ npm run build
 
 Component and end-to-end tests will be expanded as UI pages and booking APIs are implemented in Phases 2–4.
 
-## Future Payment & Confirmation Testing Strategy (Proposed — Not Implemented)
+## Phase 3H Simulated Payment & Confirmation Tests
 
-No payment or confirmation code exists yet, so **no payment tests have been implemented or executed**. See Section 17 of [PHASE_3G_PAYMENT_CONFIRMATION_ADR.md](PHASE_3G_PAYMENT_CONFIRMATION_ADR.md) for the proposed Phase 3H test plan (HMAC verification, idempotency, payment-vs-expiry race, and `V1 → V2 → V3` MySQL 8.4 integration tests).
+- `PaymentSafetyGuardTest` — verifies simulated provider works in non-`prod`, fails startup under `prod` regardless of `APP_DATA_MODE` (`LIVE` or `SAMPLE`) or when `provider=SIMULATED`, fails when `webhook-secret` is blank, and confirms `SimulatedSandboxPaymentProvider` bean is not registered under `prod`.
+- `PaymentCryptoAndMoneyTest` — verifies exact `BigDecimal` INR→paise conversion (rejecting negative and sub-paise inputs), `payment_ref` format/uniqueness, and HMAC-SHA256 raw-body & replay-window verification.
+- `PaymentApiIntegrationTest` (H2 `test` profile + mutable UTC `Clock`) — verifies initiation (`201`, ignores client amount, `no-store`, simulated notice), idempotent replay (`200`), mismatched-fingerprint conflict (`409`), failed retry, pending state, invalid webhook signature (`401`), valid `CAPTURED` webhook confirmation, duplicate `PROCESSED` webhook no-op, stale out-of-order `FAILED` → `IGNORED`, late capture after expiry (`REFUND_PENDING` / `CAPTURED_AFTER_HOLD_EXPIRY`, zero seat theft, sweep protects `REFUND_PENDING`), ambiguous correlation → `FAILED_NEEDS_REVIEW`, interrupted `RECEIVED` event resume, and missing/unknown token `400`/`404` with `no-store`.
+- `MySqlSchemaIntegrationTest.paymentSchemaConstraintsLateCaptureAndConcurrentConfirmationOnMySql84` — verifies `V1→V2→V3` migration, `payments` & `payment_events` existence, `uk_payments_booking_active`, `chk_payments_amount_consistency`, `uk_pevents_provider_event`, 2-thread concurrent confirmation serialization on `bus_schedules`, and late capture after expiry leaving Customer B's `active_flag = 1`.
+
+*Note: Only simulated payment tests exist; no real payment gateway or real refund execution is implemented.*

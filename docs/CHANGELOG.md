@@ -2,6 +2,19 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.9.0-alpha] - 2026-12-31 — Phase 3H Simulated Payment & Booking Confirmation
+
+### Added
+- **Additive migration `V3__create_payment_schema.sql`:** Added `payments` (`payment_ref` UNIQUE, provider-scoped `UNIQUE(provider, provider_order_id)` & `UNIQUE(provider, provider_payment_id)`, `UNIQUE(booking_id, idempotency_key)` + `request_fingerprint`, `CHECK (amount_paise = ROUND(amount_inr * 100))`, stored generated `active_attempt_flag`) and `payment_events` (`UNIQUE(provider, provider_event_id)`, nullable normalized correlation fields + lookup indexes, nullable `payment_id` FK, `payload_sha256` only, `CHECK` on `processing_status`). `V1` and `V2` preserved unchanged.
+- **Provider-neutral adapter & non-prod simulated provider:** `PaymentProviderAdapter`, `SimulatedSandboxPaymentProvider` (`@Profile("!prod")`, `@ConditionalOnProperty("app.payment.sandbox-enabled=true")`, raw-body HMAC-SHA256 + timestamp replay verification, zero real money/gateways), `PaymentProperties`, and `PaymentSafetyGuard` (fails startup whenever `prod` profile is active with sandbox enabled or `provider=SIMULATED`, regardless of `APP_DATA_MODE`).
+- **Three-transaction confirmation & payment services:** `PaymentInitiationTxService` (lock-first `REQUIRES_NEW`, `Idempotency-Key` + `request_fingerprint`, exact `BigDecimal` INR→paise), `PaymentService` (provider calls outside DB locks), `PaymentEventReceiptService` (`REQUIRES_NEW`, `RECEIVED`, `payment_id=NULL`, no payment/booking reads), `PaymentScheduleLookupService` (closed read-only Stage A resolving immutable `schedule_id` unambiguously), `BookingConfirmationService` (Stage B `REQUIRES_NEW`, `bus_schedules` lock first, correlation/amount revalidation, `CONFIRMED` or late-capture `REFUND_PENDING` with `CAPTURED_AFTER_HOLD_EXPIRY` / `CAPTURED_BOOKING_INELIGIBLE`), and `PaymentWebhookService` (bounded invalid-webhook logging).
+- **REST APIs & security wiring:** `PaymentController` (`POST/GET /api/v1/bookings/current/payments`, `Cache-Control: no-store`, rate limited), `PaymentWebhookController` (`POST /api/v1/payments/webhooks/{provider}`, HMAC-verified raw bytes), `UnauthorizedException` (`401`), `MISSING_IDEMPOTENCY_KEY` (`400`), and `Idempotency-Key` CORS header.
+- **Expiry integration:** Extended `BookingExpirySweepBatchService` and `BookingDraftAttemptService` to cancel `INITIATED`/`PENDING` payment attempts (`HOLD_EXPIRED`) atomically when drafts expire, without touching `CAPTURED`/`REFUND_PENDING`/`REFUNDED`.
+- **Tests:** `PaymentSafetyGuardTest`, `PaymentCryptoAndMoneyTest`, `PaymentApiIntegrationTest`, and `paymentSchemaConstraintsLateCaptureAndConcurrentConfirmationOnMySql84` in `MySqlSchemaIntegrationTest` (upgraded `V1→V2→V3`).
+
+### Note
+- **SIMULATED PAYMENT ONLY — NO REAL MONEY IS TRANSFERRED.** No real payment gateway, live refund execution, or frontend checkout UI is included (frontend booking/checkout remains Phase 4).
+
 ## [0.8.2-alpha] - 2026-12-24 — Product & Business Decisions (Docs Only)
 
 ### Added (Documentation Only — No Code or Migrations Changed)

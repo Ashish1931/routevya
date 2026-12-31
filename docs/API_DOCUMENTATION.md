@@ -330,15 +330,40 @@ Retrieves a single **active** `DRAFT` booking in a strictly read-only transactio
 
 ---
 
-## Planned / Deferred Functionality (Proposed — Not Implemented)
+### 9. `POST /api/v1/bookings/current/payments` *(Phase 3H — Simulated Payment Only)*
 
-See [PHASE_3G_PAYMENT_CONFIRMATION_ADR.md](PHASE_3G_PAYMENT_CONFIRMATION_ADR.md) for proposed future payment and confirmation API contracts (none are implemented yet):
-- Payment initiation & status (`POST/GET /api/v1/bookings/current/payments`)
-- Provider webhook ingestion (`POST /api/v1/payments/webhooks/{provider}`)
-- Final booking confirmation (server-side after verified payment capture)
-- Cancellation & refund workflows
+Initiates a simulated payment attempt for an active `DRAFT` booking. **SIMULATED PAYMENT — NO REAL MONEY IS TRANSFERRED.** No live payment gateway is integrated.
+
+- **Required headers:**
+  - `X-Booking-Token: <43-char-base64url-token>` (header only; never in URL)
+  - `Idempotency-Key: <client-key>` (non-blank, max 64 chars)
+- **Optional JSON body:** `{ "paymentMethodHint": "UPI" }` — authoritative INR amount and currency (`"INR"`) are **always** computed on the server from `bookings.total_amount_inr`; any client-supplied amount, currency, or booking ID is ignored.
+- **Idempotency & conflict protection:** Same `(booking_id, idempotency_key)` + matching `request_fingerprint` replays `200 OK` with the existing payment reference. Reusing the key with a different request returns `409 Conflict` (`IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST`).
+- **Response:** `201 Created` (`200 OK` on idempotent replay), `Cache-Control: no-store` on every status (`200`, `201`, `400`, `404`, `409`, `410`, `429`, `500`).
+- **Key errors:** `400` (`MISSING_BOOKING_TOKEN`, `MISSING_IDEMPOTENCY_KEY`, `INVALID_IDEMPOTENCY_KEY`), `404` (`BOOKING_NOT_FOUND` generic), `409` (`BOOKING_NOT_DRAFT`, `BOOKING_CANCELLED`, `PAYMENT_ALREADY_IN_PROGRESS`, `PAYMENT_ALREADY_CAPTURED`, `PAYMENT_WINDOW_TOO_SHORT`, `IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST`), `410` (`BOOKING_DRAFT_EXPIRED`), `429` (`RATE_LIMIT_EXCEEDED` + `Retry-After`).
+
+### 10. `GET /api/v1/bookings/current/payments` *(Phase 3H — Simulated Payment Only)*
+
+Returns the booking's current status and latest payment summary (nullable `latestPayment` if no attempt exists yet), including `simulated: true` and `notice: "SIMULATED PAYMENT — NO REAL MONEY IS TRANSFERRED."`. Always sets `Cache-Control: no-store`; zero internal DB IDs, tokens, or secrets returned.
+
+### 11. `POST /api/v1/payments/webhooks/{provider}` *(Phase 3H — Simulated Provider Only)*
+
+Receives signed provider payment events (`SIMULATED` only in non-production profiles; disabled whenever `SPRING_PROFILES_ACTIVE=prod`).
+
+- **Auth:** Raw-body HMAC-SHA256 (`X-Payment-Signature`) + timestamp replay window (`X-Payment-Timestamp`, ±5 min default). No `X-Booking-Token` required or accepted.
+- **Processing:** Verifies signature before any DB read → Event Receipt (`REQUIRES_NEW`, `RECEIVED`, normalized correlation fields, `payment_id = NULL`, digest only) → Stage A (closed read-only payment & `schedule_id` lookup) → Stage B (`REQUIRES_NEW`, `bus_schedules` lock FIRST, revalidates correlation/amount/currency/eligibility, commits `CONFIRMED` or `REFUND_PENDING` for late captures).
+- **Responses:** `200 OK` (`{ "status": "accepted" }`) for valid new, duplicate, or safely quarantined events; `401 Unauthorized` (`INVALID_WEBHOOK_SIGNATURE`, `WEBHOOK_TIMESTAMP_OUT_OF_RANGE`, `INVALID_WEBHOOK_PAYLOAD`) on invalid requests; `404 Not Found` (`PAYMENT_PROVIDER_NOT_FOUND`) for unknown providers.
+
+---
+
+## Planned / Deferred Functionality (Not Implemented)
+
+- Live payment gateway integration (Stripe/Razorpay/etc. — requires owner approval, KYC, and operator agreements)
+- Real refund execution (only `REFUND_PENDING` obligations are recorded in Phase 3H)
+- Customer-initiated & operator cancellation workflows
 - Seat-hold renewal
-- Frontend booking integration
-- Agentic Web integration
+- Frontend booking/checkout UI (Phase 4)
+- Customer accounts & authentication
+- Open Agentic Web integration (Phase 5)
 
-*(Note: Background expiry sweep for abandoned `DRAFT` bookings was implemented in Phase 3F via `BookingExpirySweepScheduler`.)*
+*(Note: Scheduled expiry sweep was implemented in Phase 3F, and simulated payment/confirmation APIs were implemented in Phase 3H.)*

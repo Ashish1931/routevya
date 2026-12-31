@@ -8,16 +8,16 @@ Repository: [https://github.com/Ashish1931/routevya](https://github.com/Ashish19
 
 ## Current Phase
 
-**Phase 3F — Security & Operational Hardening** (branch `feature/phase-3f-security-ops-hardening`, targeting `development` after Phase 3E merged at `d03e879`):
-- **Production-safe logging:** `application-prod.yml` disables Hibernate 7.4 JDBC error logging (`hibernate.jdbc.log.errors=false`), excludes `db/seed`, disables `app.sample-seed.refresh-enabled`, suppresses Spring Boot error details, and `GlobalExceptionHandler` logs only opaque correlation IDs and exception class names in `prod`.
-- **Per-IP API rate limiting:** Configurable bounded in-memory limiter (`app.rate-limit.*`) protecting `POST /api/v1/bookings/drafts` (5/min/IP) and `GET /api/v1/bookings/current` (30/min/IP) independently, with strict trusted-proxy resolution (IPv4/IPv6 CIDR, spoofing ignored by default), `429 Too Many Requests` + `Retry-After`, `Cache-Control: no-store` preserved on retrieval `429`s, and per-JVM scope clearly documented.
-- **Scheduled expiry sweep:** Configurable background sweep (`app.booking.expiry-sweep.*`, default 60s / batch 50) using `FOR UPDATE SKIP LOCKED` in ascending `schedule_id` order to transition expired `DRAFT` bookings and their `HELD` allocations to `EXPIRED` safely and idempotently.
-- **Phase 3E booking draft retrieval** (merged in `development` at `d03e879`): Read-only `GET /api/v1/bookings/current` (`X-Booking-Token`, masked PII, zero internal IDs, generic `404` on malformed/unknown tokens, `Cache-Control: no-store` on every response).
+**Phase 3H — Simulated Payment & Booking Confirmation** (branch `feat/phase-3h-simulated-payment`, targeting `development` after PR #9 merged at `ab960c7`):
+- **Simulated payment only (`SIMULATED`):** Implements `V3__create_payment_schema.sql` (`payments` + `payment_events`), provider-neutral `PaymentProviderAdapter`, non-prod `SimulatedSandboxPaymentProvider` (fail-safe disabled whenever `SPRING_PROFILES_ACTIVE=prod` regardless of `APP_DATA_MODE`), `POST/GET /api/v1/bookings/current/payments` (`X-Booking-Token`, `Idempotency-Key`, `request_fingerprint`, `Cache-Control: no-store`), signed HMAC webhook `POST /api/v1/payments/webhooks/{provider}`, three-transaction Event Receipt → Stage A → Stage B lock-first `BookingConfirmationService`, late-capture `REFUND_PENDING` protection, and expiry-sweep cancellation of `INITIATED`/`PENDING` attempts. **NO real payment gateway or real money is transferred.**
+- **Phase 3G ADR & Product Decisions** (merged in `development` via PR #8 `263cbaa` & PR #9 `ab960c7`): payment/confirmation ADR and 8 owner-selected planning defaults.
+- **Phase 3F security & operational hardening** (merged in `development` at `56229d6`): `application-prod.yml`, safe `prod` logging, bounded per-IP rate limiting, and `FOR UPDATE SKIP LOCKED` expiry sweep.
+- **Phase 3E booking draft retrieval** (merged in `development` at `d03e879`): Read-only `GET /api/v1/bookings/current` (`X-Booking-Token`, masked PII, zero internal IDs, generic `404`, `Cache-Control: no-store`).
 - **Phase 3D booking drafts & seat holds** (merged in `development`): `POST /api/v1/bookings/drafts` (15-minute `HELD` holds, stale-allocation reconciliation, lock-first `PESSIMISTIC_WRITE`, 3-attempt collision retry via `REQUIRES_NEW`, `X-Booking-Token` header-only CSPRNG delivery).
 - **Phase 3C seat map & sample refresh** (merged in `development`): `GET /api/v1/schedules/{scheduleId}/seats` (`409 SEAT_LAYOUT_NOT_CONFIGURED`) and startup-only `DevSampleScheduleRefresher` (`@Profile("dev")`).
 - **Phase 3B discovery & search APIs** (merged in `development`): `GET /api/v1/cities`, `GET /api/v1/routes`, `GET /api/v1/buses/search`, `GET /api/v1/buses/{id}` (plus `GET /api/v1/health`).
 - **Phase 3A database foundation** (merged in `development`): 9 MySQL 8.4 tables, composite FKs, generated active flags, UTC `Clock`, real MySQL 8.4 CI.
-- Final confirmation, payment processing, cancellation workflows, seat-hold renewal, frontend booking integration, and Agentic Web integration are deferred to later milestones.
+- Live payment gateway integration, cancellation/refund execution, seat-hold renewal, frontend booking/checkout UI, customer accounts, and Agentic Web integration remain deferred.
 
 ## Repository Structure
 
