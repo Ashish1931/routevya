@@ -8,6 +8,11 @@ spring:
       - classpath:db/seed
 
 app:
+  payment:
+    # Development-only simulated payment provider (NO real money, NO live gateway).
+    provider: ${PAYMENT_PROVIDER:SIMULATED}
+    sandbox-enabled: ${PAYMENT_SANDBOX_ENABLED:true}
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:dev-only-simulated-webhook-secret-not-for-prod}
   sample-seed:
     refresh-enabled: true
     days-ahead: 3

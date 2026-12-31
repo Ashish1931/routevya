@@ -26,5 +26,15 @@ server:
     include-exception: false
 
 app:
+  payment:
+    # Hard production safeguard (Decision #7): simulated payment MUST stay disabled
+    # whenever the prod profile is active, regardless of APP_DATA_MODE.
+    sandbox-enabled: false
   sample-seed:
     refresh-enabled: false
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false

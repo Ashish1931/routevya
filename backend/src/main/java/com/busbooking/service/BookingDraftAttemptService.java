@@ -13,8 +13,10 @@ import com.busbooking.entity.BookingSeat;
 import com.busbooking.entity.Bus;
 import com.busbooking.entity.BusRoute;
 import com.busbooking.entity.BusSchedule;
+import com.busbooking.entity.Payment;
 import com.busbooking.entity.Seat;
 import com.busbooking.entity.enums.BookingStatus;
+import com.busbooking.entity.enums.PaymentStatus;
 import com.busbooking.entity.enums.ScheduleStatus;
 import com.busbooking.entity.enums.SeatAllocationStatus;
 import com.busbooking.exception.BadRequestException;
@@ -24,6 +26,7 @@ import com.busbooking.repository.BookingPassengerRepository;
 import com.busbooking.repository.BookingRepository;
 import com.busbooking.repository.BookingSeatRepository;
 import com.busbooking.repository.BusScheduleRepository;
+import com.busbooking.repository.PaymentRepository;
 import com.busbooking.repository.SeatRepository;
 import com.busbooking.repository.projection.SeatAllocationView;
 import com.busbooking.service.BookingDraftService.DraftCreationResult;
@@ -62,6 +65,7 @@ public class BookingDraftAttemptService {
     private final BookingRepository bookingRepository;
     private final BookingPassengerRepository passengerRepository;
     private final BookingSeatRepository bookingSeatRepository;
+    private final PaymentRepository paymentRepository;
     private final BookingTokenService tokenService;
     private final EntityManager entityManager;
     private final AppProperties appProperties;
@@ -74,6 +78,7 @@ public class BookingDraftAttemptService {
             BookingRepository bookingRepository,
             BookingPassengerRepository passengerRepository,
             BookingSeatRepository bookingSeatRepository,
+            PaymentRepository paymentRepository,
             BookingTokenService tokenService,
             EntityManager entityManager,
             AppProperties appProperties,
@@ -88,6 +93,7 @@ public class BookingDraftAttemptService {
         this.bookingRepository = bookingRepository;
         this.passengerRepository = passengerRepository;
         this.bookingSeatRepository = bookingSeatRepository;
+        this.paymentRepository = paymentRepository;
         this.tokenService = tokenService;
         this.entityManager = entityManager;
         this.appProperties = appProperties;
@@ -270,6 +276,15 @@ public class BookingDraftAttemptService {
             draft.setStatus(BookingStatus.EXPIRED);
         }
         if (!expiredDrafts.isEmpty()) {
+            List<Long> expiredIds = expiredDrafts.stream().map(Booking::getId).toList();
+            List<Payment> cancellable = paymentRepository.findByBooking_IdInAndStatusIn(
+                    expiredIds,
+                    List.of(PaymentStatus.INITIATED, PaymentStatus.PENDING)
+            );
+            for (Payment payment : cancellable) {
+                payment.setStatus(PaymentStatus.CANCELLED, nowUtc);
+                payment.setFailureReason("HOLD_EXPIRED");
+            }
             entityManager.flush();
         }
 

@@ -3,11 +3,14 @@ package com.busbooking.service;
 import com.busbooking.entity.Booking;
 import com.busbooking.entity.BookingSeat;
 import com.busbooking.entity.BusSchedule;
+import com.busbooking.entity.Payment;
 import com.busbooking.entity.enums.BookingStatus;
+import com.busbooking.entity.enums.PaymentStatus;
 import com.busbooking.entity.enums.SeatAllocationStatus;
 import com.busbooking.repository.BookingRepository;
 import com.busbooking.repository.BookingSeatRepository;
 import com.busbooking.repository.BusScheduleRepository;
+import com.busbooking.repository.PaymentRepository;
 import jakarta.persistence.EntityManager;
 import java.time.Instant;
 import java.util.List;
@@ -27,20 +30,28 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class BookingExpirySweepBatchService {
 
+    private static final List<PaymentStatus> CANCELLABLE_PAYMENT_STATUSES = List.of(
+            PaymentStatus.INITIATED,
+            PaymentStatus.PENDING
+    );
+
     private final BusScheduleRepository scheduleRepository;
     private final BookingRepository bookingRepository;
     private final BookingSeatRepository bookingSeatRepository;
+    private final PaymentRepository paymentRepository;
     private final EntityManager entityManager;
 
     public BookingExpirySweepBatchService(
             BusScheduleRepository scheduleRepository,
             BookingRepository bookingRepository,
             BookingSeatRepository bookingSeatRepository,
+            PaymentRepository paymentRepository,
             EntityManager entityManager
     ) {
         this.scheduleRepository = scheduleRepository;
         this.bookingRepository = bookingRepository;
         this.bookingSeatRepository = bookingSeatRepository;
+        this.paymentRepository = paymentRepository;
         this.entityManager = entityManager;
     }
 
@@ -89,6 +100,20 @@ public class BookingExpirySweepBatchService {
             allocation.setAllocationStatus(SeatAllocationStatus.EXPIRED);
         }
         if (!heldAllocations.isEmpty()) {
+            entityManager.flush();
+        }
+
+        // 4. Cancel only INITIATED / PENDING payment attempts for those expired drafts.
+        //    Never overwrite CAPTURED, REFUND_PENDING, or REFUNDED payment rows.
+        List<Payment> cancellablePayments = paymentRepository.findByBooking_IdInAndStatusIn(
+                expiredBookingIds,
+                CANCELLABLE_PAYMENT_STATUSES
+        );
+        for (Payment payment : cancellablePayments) {
+            payment.setStatus(PaymentStatus.CANCELLED, nowUtc);
+            payment.setFailureReason("HOLD_EXPIRED");
+        }
+        if (!cancellablePayments.isEmpty()) {
             entityManager.flush();
         }
 

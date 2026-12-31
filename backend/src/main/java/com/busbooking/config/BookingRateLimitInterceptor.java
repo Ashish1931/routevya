@@ -40,6 +40,8 @@ public class BookingRateLimitInterceptor implements HandlerInterceptor {
 
     public static final String DRAFT_CREATION_PATH = "/api/v1/bookings/drafts";
     public static final String DRAFT_RETRIEVAL_PATH = "/api/v1/bookings/current";
+    public static final String PAYMENT_PATH = "/api/v1/bookings/current/payments";
+    public static final String PAYMENT_WEBHOOK_PREFIX = "/api/v1/payments/webhooks/";
     public static final String RATE_LIMIT_CODE = "RATE_LIMIT_EXCEEDED";
     public static final String RATE_LIMIT_MESSAGE = "Too many requests. Please try again later.";
 
@@ -88,7 +90,7 @@ public class BookingRateLimitInterceptor implements HandlerInterceptor {
             return true;
         }
 
-        if (bucket == Bucket.DRAFT_RETRIEVAL) {
+        if (bucket == Bucket.DRAFT_RETRIEVAL || bucket == Bucket.PAYMENT_STATUS || bucket == Bucket.PAYMENT_INITIATION) {
             response.setHeader(HttpHeaders.CACHE_CONTROL, CacheControl.noStore().getHeaderValue());
         }
         response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
@@ -162,6 +164,15 @@ public class BookingRateLimitInterceptor implements HandlerInterceptor {
         }
         if (HttpMethod.GET.matches(method) && DRAFT_RETRIEVAL_PATH.equals(path)) {
             return Bucket.DRAFT_RETRIEVAL;
+        }
+        if (HttpMethod.POST.matches(method) && PAYMENT_PATH.equals(path)) {
+            return Bucket.PAYMENT_INITIATION;
+        }
+        if (HttpMethod.GET.matches(method) && PAYMENT_PATH.equals(path)) {
+            return Bucket.PAYMENT_STATUS;
+        }
+        if (HttpMethod.POST.matches(method) && path != null && path.startsWith(PAYMENT_WEBHOOK_PREFIX)) {
+            return Bucket.PAYMENT_WEBHOOK;
         }
         return null;
     }

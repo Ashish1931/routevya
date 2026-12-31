@@ -330,15 +330,43 @@ Retrieves a single **active** `DRAFT` booking in a strictly read-only transactio
 
 ---
 
-## Planned / Deferred Functionality (Proposed — Not Implemented)
+### 9. `POST /api/v1/bookings/current/payments` *(Phase 3H — Simulated Payment Only)*
 
-See [PHASE_3G_PAYMENT_CONFIRMATION_ADR.md](PHASE_3G_PAYMENT_CONFIRMATION_ADR.md) for proposed future payment and confirmation API contracts (none are implemented yet):
-- Payment initiation & status (`POST/GET /api/v1/bookings/current/payments`)
-- Provider webhook ingestion (`POST /api/v1/payments/webhooks/{provider}`)
-- Final booking confirmation (server-side after verified payment capture)
-- Cancellation & refund workflows
+Initiates a simulated payment attempt for an active `DRAFT` booking. **SIMULATED PAYMENT — NO REAL MONEY IS TRANSFERRED.** No live payment gateway is integrated.
+
+- **Required headers:**
+  - `X-Booking-Token: <43-char-base64url-token>` (header only; never in URL)
+  - `Idempotency-Key: <client-key>` (non-blank, max 64 chars)
+- **Optional JSON body:** `{ "paymentMethodHint": "UPI" }` — authoritative INR amount and currency (`"INR"`) are **always** computed on the server from `bookings.total_amount_inr`; any client-supplied amount, currency, or booking ID is ignored.
+- **Idempotency & conflict protection:** Same `(booking_id, idempotency_key)` + matching `request_fingerprint` replays `200 OK` with the existing payment reference and genuine provider checkout session when the booking, schedule, and seat holds remain eligible and the session is recoverable (`checkoutSessionStatus: "READY"`). Never fabricates fake `"REPLAY:"` checkout-session tokens; if the provider cannot recover the original checkout context, returns `checkoutSession: null` with `checkoutSessionStatus: "RECOVERY_REQUIRED"`. If a `PENDING` payment's booking hold has expired, schedule is cancelled/departed, or seat hold is no longer `HELD`, replay suppresses session re-exposure (`checkoutSession: null`, `checkoutSessionStatus: "NOT_APPLICABLE"` — note this does not claim to revoke a session token already issued earlier). Concurrent identical retries return:
+  - **`202 Accepted`** (`checkoutSession: null`, `checkoutSessionStatus: "IN_PROGRESS"`, real persisted `paymentRef`) once the first request has persisted `INITIATED` and is calling the provider.
+  - **`409 Conflict`** (`code: "PAYMENT_INITIATION_IN_PROGRESS"`, retryable with the same `Idempotency-Key`, no invented `paymentRef` or session) during the narrow pre-persistence window before the first request commits `INITIATED`.
+  Reusing the key with a different request returns `409 Conflict` (`IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST`).
+- **Response:** `201 Created` (`200 OK` on idempotent replay, `202 Accepted` while initiation is concurrently in progress), `Cache-Control: no-store` on every status (`200`, `201`, `202`, `400`, `404`, `409`, `410`, `429`, `500`).
+- **Key errors:** `400` (`MISSING_BOOKING_TOKEN`, `MISSING_IDEMPOTENCY_KEY`, `INVALID_IDEMPOTENCY_KEY`), `404` (`BOOKING_NOT_FOUND` generic), `409` (`BOOKING_NOT_DRAFT`, `BOOKING_CANCELLED`, `SCHEDULE_NOT_BOOKABLE`, `SEAT_HOLD_INVALID`, `PAYMENT_ALREADY_IN_PROGRESS`, `PAYMENT_ALREADY_CAPTURED`, `PAYMENT_WINDOW_TOO_SHORT`, `PAYMENT_PROVIDER_ERROR`, `PAYMENT_INITIATION_IN_PROGRESS`, `IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST`), `410` (`BOOKING_DRAFT_EXPIRED`, `SCHEDULE_DEPARTED`), `429` (`RATE_LIMIT_EXCEEDED` + `Retry-After`).
+
+### 10. `GET /api/v1/bookings/current/payments` *(Phase 3H — Simulated Payment Only)*
+
+Returns the booking's current status and latest payment summary (nullable `latestPayment` if no attempt exists yet), including `simulated: true` and `notice: "SIMULATED PAYMENT — NO REAL MONEY IS TRANSFERRED."`. Always sets `Cache-Control: no-store`; zero internal DB IDs, tokens, or secrets returned.
+
+### 11. `POST /api/v1/payments/webhooks/{provider}` *(Phase 3H — Simulated Provider Only)*
+
+Receives signed provider payment events (`SIMULATED` only in non-production profiles; disabled whenever `SPRING_PROFILES_ACTIVE=prod`).
+
+- **Auth & ingress protection:** Raw-body HMAC-SHA256 (`X-Payment-Signature`) + timestamp replay window (`X-Payment-Timestamp`, ±5 min default), dedicated single-instance/per-JVM rate-limit bucket (`PAYMENT_WEBHOOK`, default `60/min/IP`), and bounded body reading (`app.payment.max-webhook-body-bytes`, default `65536` bytes) rejecting oversized payloads with `413` before signature verification or JSON parsing. No `X-Booking-Token` required or accepted.
+- **Processing & duplicate integrity:** Verifies size and signature before any DB read → Event Receipt (`REQUIRES_NEW`, `RECEIVED`, normalized correlation fields, `payment_id = NULL`, digest only). Duplicate `(provider, provider_event_id)` receipts compare stored `payload_sha256` against the incoming payload digest; identical `RECEIVED` events resume cleanly, while conflicting digests are quarantined (`FAILED_NEEDS_REVIEW` on `RECEIVED`, never overwriting `PROCESSED`/`IGNORED` and never mutating payments/bookings) → Stage A (closed read-only payment & `schedule_id` lookup) → Stage B (`REQUIRES_NEW`, `bus_schedules` lock FIRST, revalidates correlation/amount/currency/eligibility, commits `CONFIRMED` or `REFUND_PENDING` for late captures).
+- **Responses:** `200 OK` (`{ "status": "accepted" }`) for valid new, duplicate, or safely quarantined events; `401 Unauthorized` (`INVALID_WEBHOOK_SIGNATURE`, `WEBHOOK_TIMESTAMP_OUT_OF_RANGE`, `INVALID_WEBHOOK_PAYLOAD`) on invalid requests; `404 Not Found` (`PAYMENT_PROVIDER_NOT_FOUND`) for unknown providers; `413 Payload Too Large` (`WEBHOOK_PAYLOAD_TOO_LARGE`) on oversized payloads; `429 Too Many Requests` (`RATE_LIMIT_EXCEEDED` + `Retry-After`) when webhook rate limit is exceeded.
+
+---
+
+## Planned / Deferred Functionality (Not Implemented)
+
+- Live payment gateway integration (Stripe/Razorpay/etc. — requires owner approval, KYC, and operator agreements)
+- Real refund execution (only `REFUND_PENDING` obligations are recorded in Phase 3H)
+- Customer-initiated & operator cancellation workflows
 - Seat-hold renewal
-- Frontend booking integration
-- Agentic Web integration
+- Frontend booking/checkout UI (Phase 4)
+- Customer accounts & authentication
+- Open Agentic Web integration (Phase 5)
 
-*(Note: Background expiry sweep for abandoned `DRAFT` bookings was implemented in Phase 3F via `BookingExpirySweepScheduler`.)*
+*(Note: Scheduled expiry sweep was implemented in Phase 3F, and simulated payment/confirmation APIs were implemented in Phase 3H.)*

@@ -2,6 +2,29 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.9.0-alpha] - 2026-12-31 — Phase 3H Simulated Payment & Booking Confirmation
+
+### Fixed (PR #10 Review)
+- **Webhook quarantine vs confirmation race:** Stage B (`BookingConfirmationService`) now locks `payment_events` via `findByIdForUpdate` *after* the `bus_schedules` lock (strict acyclic order) and proceeds only for `RECEIVED` (`FAILED_NEEDS_REVIEW` returns `NEEDS_REVIEW` with zero payment/booking/seat/linkage changes). `PaymentEventReceiptService.markNeedsReview` uses an atomic conditional `UPDATE` (`WHERE id = :id AND processing_status = 'RECEIVED'`) so terminal `PROCESSED`/`IGNORED` states can never be downgraded.
+- **Ineligible `PENDING` payment replay:** `PaymentService` checks `bookingEligible()` before returning checkout sessions on `PENDING` replays (both normal and concurrent), returning `checkoutSession: null` and `NOT_APPLICABLE` when expired, cancelled, departed, or no longer `HELD`.
+- **Production SpringDoc restriction:** Disabled `springdoc.api-docs.enabled` and `springdoc.swagger-ui.enabled` in `application-prod.yml` while keeping dev/test API exploration enabled.
+- **Pre-persistence concurrent initiation contract:** Explicitly documented and tested the narrow pre-persistence race (`409 PAYMENT_INITIATION_IN_PROGRESS`, retryable with same `Idempotency-Key`, no invented `paymentRef` or session) alongside post-persistence `202 IN_PROGRESS`.
+- **Webhook duplicate payload integrity:** `PaymentEventReceiptService` now returns stored `payload_sha256`; `PaymentWebhookService` compares incoming raw payload digest in constant time, resumes `RECEIVED` events only on match, and quarantines conflicting duplicate payloads (`FAILED_NEEDS_REVIEW` on `RECEIVED`, never altering `PROCESSED`/`IGNORED` or mutating payments/bookings).
+- **Idempotent retry & checkout-session recovery:** Removed fabricated `"REPLAY:" + providerOrderId` sessions; added `checkoutSessionStatus` (`READY`, `IN_PROGRESS`, `RECOVERY_REQUIRED`, `NOT_APPLICABLE`), `PaymentProviderAdapter.findPaymentOrderByRef`, `ProviderOrderRejectedException` vs ambiguous-timeout `INITIATED` retention (`markOrderCreationAmbiguous`), and single-JVM in-flight concurrency guard returning `202 IN_PROGRESS` without duplicate provider calls.
+- **Schedule & seat-hold eligibility:** `PaymentInitiationTxService` now validates locked schedule status (`SCHEDULED` / `409 SCHEDULE_NOT_BOOKABLE`), future departure (`410 SCHEDULE_DEPARTED`), booking expiry, and active `HELD` seats (`409 SEAT_HOLD_INVALID`) before creating new payment attempts or remote orders.
+- **Webhook security hardening:** Added dedicated configurable `PAYMENT_WEBHOOK` rate-limit bucket (single-instance/per-JVM, independent from initiation/status) and configurable bounded body read (`app.payment.max-webhook-body-bytes`, default `65536`, HTTP `413 WEBHOOK_PAYLOAD_TOO_LARGE` before HMAC verification or JSON parsing).
+
+### Added
+- **Additive migration `V3__create_payment_schema.sql`:** Added `payments` (`payment_ref` UNIQUE, provider-scoped `UNIQUE(provider, provider_order_id)` & `UNIQUE(provider, provider_payment_id)`, `UNIQUE(booking_id, idempotency_key)` + `request_fingerprint`, `CHECK (amount_paise = ROUND(amount_inr * 100))`, stored generated `active_attempt_flag`) and `payment_events` (`UNIQUE(provider, provider_event_id)`, nullable normalized correlation fields + lookup indexes, nullable `payment_id` FK, `payload_sha256` only, `CHECK` on `processing_status`). `V1` and `V2` preserved unchanged.
+- **Provider-neutral adapter & non-prod simulated provider:** `PaymentProviderAdapter`, `SimulatedSandboxPaymentProvider` (`@Profile("!prod")`, `@ConditionalOnProperty("app.payment.sandbox-enabled=true")`, raw-body HMAC-SHA256 + timestamp replay verification, zero real money/gateways), `PaymentProperties`, and `PaymentSafetyGuard` (fails startup whenever `prod` profile is active with sandbox enabled or `provider=SIMULATED`, regardless of `APP_DATA_MODE`).
+- **Three-transaction confirmation & payment services:** `PaymentInitiationTxService` (lock-first `REQUIRES_NEW`, `Idempotency-Key` + `request_fingerprint`, exact `BigDecimal` INR→paise), `PaymentService` (provider calls outside DB locks), `PaymentEventReceiptService` (`REQUIRES_NEW`, `RECEIVED`, `payment_id=NULL`, no payment/booking reads), `PaymentScheduleLookupService` (closed read-only Stage A resolving immutable `schedule_id` unambiguously), `BookingConfirmationService` (Stage B `REQUIRES_NEW`, `bus_schedules` lock first, correlation/amount revalidation, `CONFIRMED` or late-capture `REFUND_PENDING` with `CAPTURED_AFTER_HOLD_EXPIRY` / `CAPTURED_BOOKING_INELIGIBLE`), and `PaymentWebhookService` (bounded invalid-webhook logging).
+- **REST APIs & security wiring:** `PaymentController` (`POST/GET /api/v1/bookings/current/payments`, `Cache-Control: no-store`, rate limited), `PaymentWebhookController` (`POST /api/v1/payments/webhooks/{provider}`, HMAC-verified raw bytes), `UnauthorizedException` (`401`), `MISSING_IDEMPOTENCY_KEY` (`400`), and `Idempotency-Key` CORS header.
+- **Expiry integration:** Extended `BookingExpirySweepBatchService` and `BookingDraftAttemptService` to cancel `INITIATED`/`PENDING` payment attempts (`HOLD_EXPIRED`) atomically when drafts expire, without touching `CAPTURED`/`REFUND_PENDING`/`REFUNDED`.
+- **Tests:** `PaymentSafetyGuardTest`, `PaymentCryptoAndMoneyTest`, `PaymentApiIntegrationTest`, and `paymentSchemaConstraintsLateCaptureAndConcurrentConfirmationOnMySql84` in `MySqlSchemaIntegrationTest` (upgraded `V1→V2→V3`).
+
+### Note
+- **SIMULATED PAYMENT ONLY — NO REAL MONEY IS TRANSFERRED.** No real payment gateway, live refund execution, or frontend checkout UI is included (frontend booking/checkout remains Phase 4).
+
 ## [0.8.2-alpha] - 2026-12-24 — Product & Business Decisions (Docs Only)
 
 ### Added (Documentation Only — No Code or Migrations Changed)

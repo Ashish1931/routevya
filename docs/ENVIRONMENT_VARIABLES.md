@@ -44,6 +44,14 @@ This allows running `.\mvnw.cmd spring-boot:run` from either the repository root
 | `RATE_LIMIT_DRAFT_CREATION_WINDOW` | Backend | `PT1M` | ISO-8601 window for draft-creation rate limit |
 | `RATE_LIMIT_DRAFT_RETRIEVAL_MAX_REQUESTS` | Backend | `30` | Max `GET /api/v1/bookings/current` requests per IP per window |
 | `RATE_LIMIT_DRAFT_RETRIEVAL_WINDOW` | Backend | `PT1M` | ISO-8601 window for draft-retrieval rate limit |
+| `RATE_LIMIT_PAYMENT_WEBHOOK_MAX_REQUESTS` | Backend | `60` | Max `POST /api/v1/payments/webhooks/{provider}` requests per IP per window (per JVM / single-instance) |
+| `RATE_LIMIT_PAYMENT_WEBHOOK_WINDOW` | Backend | `PT1M` | ISO-8601 window for payment-webhook rate limit |
+| `PAYMENT_PROVIDER` | Backend | *(empty; `SIMULATED` in `dev`)* | Active payment provider code (no real gateway configured) |
+| `PAYMENT_SANDBOX_ENABLED` | Backend | `false` (`true` in `dev`) | Enables `SimulatedSandboxPaymentProvider`; **startup fails if `true` when `prod` profile is active** |
+| `PAYMENT_WEBHOOK_SECRET` | Backend | *(empty; local-only placeholder in `dev`)* | HMAC-SHA256 secret for webhook signature verification — **never commit live secrets** |
+| `PAYMENT_WEBHOOK_MAX_SKEW` | Backend | `PT5M` | Maximum allowed webhook timestamp replay skew |
+| `PAYMENT_MIN_CHECKOUT_BUFFER` | Backend | `PT0S` | Minimum remaining hold time required to initiate payment (default strict 15m window) |
+| `PAYMENT_MAX_WEBHOOK_BODY_BYTES` | Backend | `65536` | Maximum accepted webhook request-body size in bytes (`413` before signature/JSON parsing) |
 | `VITE_API_BASE_URL` | Frontend | `http://localhost:8080/api/v1` | Public backend API base URL (non-secret) |
 | `VITE_APP_TITLE` | Frontend | `Routevya — Intercity Bus Travel` | Public UI title |
 | `MYSQL_DATABASE` | Docker | `bus_booking_db` | Used only by optional `docker-compose.yml` |
