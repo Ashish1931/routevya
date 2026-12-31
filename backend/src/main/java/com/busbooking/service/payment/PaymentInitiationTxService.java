@@ -2,13 +2,18 @@ package com.busbooking.service.payment;
 
 import com.busbooking.config.PaymentProperties;
 import com.busbooking.entity.Booking;
+import com.busbooking.entity.BookingSeat;
+import com.busbooking.entity.BusSchedule;
 import com.busbooking.entity.Payment;
 import com.busbooking.entity.enums.BookingStatus;
 import com.busbooking.entity.enums.PaymentStatus;
+import com.busbooking.entity.enums.ScheduleStatus;
+import com.busbooking.entity.enums.SeatAllocationStatus;
 import com.busbooking.exception.ConflictException;
 import com.busbooking.exception.GoneException;
 import com.busbooking.exception.ResourceNotFoundException;
 import com.busbooking.repository.BookingRepository;
+import com.busbooking.repository.BookingSeatRepository;
 import com.busbooking.repository.BusScheduleRepository;
 import com.busbooking.repository.PaymentRepository;
 import java.math.BigDecimal;
@@ -35,6 +40,7 @@ public class PaymentInitiationTxService {
 
     private final BusScheduleRepository scheduleRepository;
     private final BookingRepository bookingRepository;
+    private final BookingSeatRepository bookingSeatRepository;
     private final PaymentRepository paymentRepository;
     private final PaymentProperties paymentProperties;
     private final Clock clock;
@@ -42,12 +48,14 @@ public class PaymentInitiationTxService {
     public PaymentInitiationTxService(
             BusScheduleRepository scheduleRepository,
             BookingRepository bookingRepository,
+            BookingSeatRepository bookingSeatRepository,
             PaymentRepository paymentRepository,
             PaymentProperties paymentProperties,
             Clock clock
     ) {
         this.scheduleRepository = scheduleRepository;
         this.bookingRepository = bookingRepository;
+        this.bookingSeatRepository = bookingSeatRepository;
         this.paymentRepository = paymentRepository;
         this.paymentProperties = paymentProperties;
         this.clock = clock;
@@ -62,7 +70,7 @@ public class PaymentInitiationTxService {
             String requestFingerprint
     ) {
         // 1. Acquire parent schedule row lock FIRST (matches Phase 3D/3F lock ordering).
-        scheduleRepository.findByIdForUpdate(scheduleId)
+        BusSchedule schedule = scheduleRepository.findByIdForUpdate(scheduleId)
                 .orElseThrow(() -> new ResourceNotFoundException("BOOKING_NOT_FOUND", "Booking not found."));
 
         Booking booking = bookingRepository.findById(bookingId)
@@ -83,8 +91,11 @@ public class PaymentInitiationTxService {
                         "This Idempotency-Key was already used with a different payment request."
                 );
             }
-            boolean bookingEligible = booking.getStatus() == BookingStatus.DRAFT
-                    && booking.getExpiresAtUtc().isAfter(nowUtc);
+            List<BookingSeat> existingSeats = bookingSeatRepository.findByBooking_Id(bookingId);
+            boolean bookingEligible = isScheduleBookable(schedule, nowUtc)
+                    && booking.getStatus() == BookingStatus.DRAFT
+                    && booking.getExpiresAtUtc().isAfter(nowUtc)
+                    && areSeatsStillHeld(existingSeats, scheduleId);
             return new PreparedInitiation(
                     existing.getId(),
                     existing.getPaymentRef(),
@@ -102,7 +113,21 @@ public class PaymentInitiationTxService {
             );
         }
 
-        // 3. Validate booking eligibility for a new payment attempt.
+        // 3. Validate schedule eligibility from the locked row before any new attempt.
+        if (schedule.getStatus() != ScheduleStatus.SCHEDULED) {
+            throw new ConflictException(
+                    "SCHEDULE_NOT_BOOKABLE",
+                    "This bus schedule is no longer available for booking."
+            );
+        }
+        if (!schedule.getDepartureAtUtc().isAfter(nowUtc)) {
+            throw new GoneException(
+                    "SCHEDULE_DEPARTED",
+                    "This bus schedule has already departed."
+            );
+        }
+
+        // 4. Validate booking and seat-hold invariants for a new payment attempt.
         if (booking.getStatus() == BookingStatus.EXPIRED
                 || (booking.getStatus() == BookingStatus.DRAFT && !booking.getExpiresAtUtc().isAfter(nowUtc))) {
             throw new GoneException("BOOKING_DRAFT_EXPIRED", "This booking draft has expired.");
@@ -119,6 +144,14 @@ public class PaymentInitiationTxService {
             throw new ConflictException(
                     "PAYMENT_WINDOW_TOO_SHORT",
                     "Not enough time remains on this seat hold to start payment."
+            );
+        }
+
+        List<BookingSeat> bookingSeats = bookingSeatRepository.findByBooking_Id(bookingId);
+        if (!areSeatsStillHeld(bookingSeats, scheduleId)) {
+            throw new ConflictException(
+                    "SEAT_HOLD_INVALID",
+                    "The seat hold for this booking is no longer active."
             );
         }
 
@@ -185,8 +218,13 @@ public class PaymentInitiationTxService {
             );
         }
         Booking booking = existing.getBooking();
-        boolean bookingEligible = booking.getStatus() == BookingStatus.DRAFT
-                && booking.getExpiresAtUtc().isAfter(clock.instant());
+        BusSchedule schedule = booking.getSchedule();
+        Instant nowUtc = clock.instant();
+        List<BookingSeat> existingSeats = bookingSeatRepository.findByBooking_Id(bookingId);
+        boolean bookingEligible = isScheduleBookable(schedule, nowUtc)
+                && booking.getStatus() == BookingStatus.DRAFT
+                && booking.getExpiresAtUtc().isAfter(nowUtc)
+                && areSeatsStillHeld(existingSeats, schedule.getId());
         return Optional.of(new PreparedInitiation(
                 existing.getId(),
                 existing.getPaymentRef(),
@@ -239,6 +277,20 @@ public class PaymentInitiationTxService {
             payment.setFailureReason(reason);
         }
         return paymentRepository.saveAndFlush(payment);
+    }
+
+    private static boolean isScheduleBookable(BusSchedule schedule, Instant nowUtc) {
+        return schedule != null
+                && schedule.getStatus() == ScheduleStatus.SCHEDULED
+                && schedule.getDepartureAtUtc().isAfter(nowUtc);
+    }
+
+    private static boolean areSeatsStillHeld(List<BookingSeat> bookingSeats, Long scheduleId) {
+        return bookingSeats != null
+                && !bookingSeats.isEmpty()
+                && bookingSeats.stream().allMatch(seat ->
+                        seat.getAllocationStatus() == SeatAllocationStatus.HELD
+                                && seat.getSchedule().getId().equals(scheduleId));
     }
 
     public record PreparedInitiation(

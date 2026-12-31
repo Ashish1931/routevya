@@ -68,6 +68,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -110,6 +111,7 @@ class PaymentApiIntegrationTest {
     @Autowired private PaymentRepository paymentRepository;
     @Autowired private PaymentEventRepository eventRepository;
     @Autowired private BookingExpirySweepBatchService sweepBatchService;
+    @Autowired private JdbcTemplate jdbcTemplate;
 
     private MockMvc mockMvc;
     private ObjectMapper objectMapper = new ObjectMapper();
@@ -427,6 +429,96 @@ class PaymentApiIntegrationTest {
         assertThat(processed.getProcessingStatus()).isEqualTo(PaymentEventProcessingStatus.PROCESSED);
         assertThat(paymentRepository.findByPaymentRef(ref1).orElseThrow().getStatus()).isEqualTo(PaymentStatus.CAPTURED);
         assertThat(bookingRepository.findById(bookingId).orElseThrow().getStatus()).isEqualTo(BookingStatus.CONFIRMED);
+    }
+
+    @Test
+    void rejectsPaymentInitiationForCancelledDepartedExpiredOrReleasedSeatHoldWithoutCreatingPayment() throws Exception {
+        // 1. Cancelled schedule -> 409 SCHEDULE_NOT_BOOKABLE, no payment row created.
+        String tokenCancelled = createDraft(l1, "canc@example.com", "+919666666661");
+        jdbcTemplate.update("UPDATE bus_schedules SET status = 'CANCELLED' WHERE id = ?", schedule.getId());
+
+        mockMvc.perform(post("/api/v1/bookings/current/payments")
+                        .header(BookingController.BOOKING_TOKEN_HEADER, tokenCancelled)
+                        .header(PaymentController.IDEMPOTENCY_KEY_HEADER, "idem-sched-canc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                { "paymentMethodHint": "UPI" }
+                                """))
+                .andExpect(status().isConflict())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.code", is("SCHEDULE_NOT_BOOKABLE")));
+        assertThat(paymentRepository.count()).isZero();
+
+        // 2. Restore schedule, create draft, advance clock past departure -> 410 SCHEDULE_DEPARTED.
+        jdbcTemplate.update("UPDATE bus_schedules SET status = 'SCHEDULED' WHERE id = ?", schedule.getId());
+        String tokenDeparted = createDraft(l2, "dept@example.com", "+919666666662");
+        clock.set(schedule.getDepartureAtUtc().plus(Duration.ofMinutes(1)));
+
+        mockMvc.perform(post("/api/v1/bookings/current/payments")
+                        .header(BookingController.BOOKING_TOKEN_HEADER, tokenDeparted)
+                        .header(PaymentController.IDEMPOTENCY_KEY_HEADER, "idem-sched-dept")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                { "paymentMethodHint": "UPI" }
+                                """))
+                .andExpect(status().isGone())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.code", is("SCHEDULE_DEPARTED")));
+        assertThat(paymentRepository.count()).isZero();
+
+        // 3. Expired booking while schedule is still in the future -> 410 BOOKING_DRAFT_EXPIRED.
+        clock.set(START_UTC.plus(16, ChronoUnit.MINUTES));
+        mockMvc.perform(post("/api/v1/bookings/current/payments")
+                        .header(BookingController.BOOKING_TOKEN_HEADER, tokenCancelled)
+                        .header(PaymentController.IDEMPOTENCY_KEY_HEADER, "idem-bk-exp")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                { "paymentMethodHint": "UPI" }
+                                """))
+                .andExpect(status().isGone())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.code", is("BOOKING_DRAFT_EXPIRED")));
+        assertThat(paymentRepository.count()).isZero();
+
+        // 4. Released seat hold on an active unexpired draft -> 409 SEAT_HOLD_INVALID.
+        clock.set(START_UTC);
+        BusSchedule freshSchedule = scheduleRepository.saveAndFlush(new BusSchedule(
+                schedule.getRoute(), schedule.getBus(), java.time.LocalDate.of(2027, 1, 20),
+                Instant.parse("2027-01-20T01:30:00Z"),
+                Instant.parse("2027-01-20T05:00:00Z"),
+                new BigDecimal("699.00"), ScheduleStatus.SCHEDULED, true
+        ));
+        String releasedToken = mockMvc.perform(post("/api/v1/bookings/drafts")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "scheduleId": %d,
+                                  "contactEmail": "rel@example.com",
+                                  "contactPhone": "+919666666663",
+                                  "passengers": [
+                                    { "seatId": %d, "fullName": "Rel Rider", "age": 27, "gender": "MALE" }
+                                  ]
+                                }
+                                """.formatted(freshSchedule.getId(), l1.getId())))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getHeader(BookingController.BOOKING_TOKEN_HEADER);
+        BookingSeat releasedSeat = bookingSeatRepository.findAll().stream()
+                .filter(bs -> bs.getSchedule().getId().equals(freshSchedule.getId()))
+                .findFirst().orElseThrow();
+        releasedSeat.setAllocationStatus(SeatAllocationStatus.RELEASED);
+        bookingSeatRepository.saveAndFlush(releasedSeat);
+
+        mockMvc.perform(post("/api/v1/bookings/current/payments")
+                        .header(BookingController.BOOKING_TOKEN_HEADER, releasedToken)
+                        .header(PaymentController.IDEMPOTENCY_KEY_HEADER, "idem-seat-rel")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                { "paymentMethodHint": "UPI" }
+                                """))
+                .andExpect(status().isConflict())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.code", is("SEAT_HOLD_INVALID")));
+        assertThat(paymentRepository.count()).isZero();
     }
 
     private String createDraft(Seat seat, String email, String phone) throws Exception {
