@@ -580,6 +580,75 @@ class PaymentApiIntegrationTest {
         assertThat(bookingRepository.findById(bookingId).orElseThrow().getStatus()).isEqualTo(BookingStatus.CONFIRMED);
     }
 
+    @Test
+    void ineligiblePendingPaymentReplaySuppressesCheckoutSessionAndLateCaptureStillMarksRefundPending() throws Exception {
+        // Create PENDING payment while eligible on seat l1.
+        String token = createDraft(l1, "inelig@example.com", "+919888888881");
+        JsonNode p1 = initiate(token, "idem-inelig-1", "UPI");
+        String ref1 = p1.get("paymentRef").asString();
+        String ord1 = p1.get("providerOrderId").asString();
+        Long bookingId = paymentRepository.findByPaymentRef(ref1).orElseThrow().getBooking().getId();
+
+        // 1. Booking hold expired -> replay suppresses session (NOT_APPLICABLE, null session, no new payment).
+        clock.set(START_UTC.plus(16, ChronoUnit.MINUTES));
+        assertPendingReplaySuppressed(token, "idem-inelig-1", ref1, ord1);
+        assertThat(paymentRepository.count()).isEqualTo(1);
+
+        // 2. Schedule cancelled (restore clock so booking itself is unexpired) -> suppressed.
+        clock.set(START_UTC);
+        jdbcTemplate.update("UPDATE bus_schedules SET status = 'CANCELLED' WHERE id = ?", schedule.getId());
+        assertPendingReplaySuppressed(token, "idem-inelig-1", ref1, ord1);
+        assertThat(paymentRepository.count()).isEqualTo(1);
+
+        // 3. Schedule departed -> suppressed.
+        jdbcTemplate.update("UPDATE bus_schedules SET status = 'SCHEDULED' WHERE id = ?", schedule.getId());
+        clock.set(schedule.getDepartureAtUtc().plus(Duration.ofMinutes(1)));
+        assertPendingReplaySuppressed(token, "idem-inelig-1", ref1, ord1);
+        assertThat(paymentRepository.count()).isEqualTo(1);
+
+        // 4. Seat allocation no longer HELD (restore valid future clock) -> suppressed.
+        clock.set(START_UTC);
+        BookingSeat seat = bookingSeatRepository.findByBooking_Id(bookingId).get(0);
+        seat.setAllocationStatus(SeatAllocationStatus.RELEASED);
+        bookingSeatRepository.saveAndFlush(seat);
+        assertPendingReplaySuppressed(token, "idem-inelig-1", ref1, ord1);
+        assertThat(paymentRepository.count()).isEqualTo(1);
+        assertThat(bookingRepository.findById(bookingId).orElseThrow().getStatus()).isEqualTo(BookingStatus.DRAFT);
+
+        // Another customer validly holds seat l1; late CAPTURED webhook for original payment -> REFUND_PENDING.
+        String tokenB = createDraft(l1, "other@example.com", "+919888888882");
+        Long bookingBId = bookingRepository.findDetailedByAccessTokenHash(
+                context.getBean(com.busbooking.service.BookingTokenService.class).sha256Hex(tokenB)
+        ).orElseThrow().getId();
+
+        postSignedWebhook(webhookBody("evt-inelig-late", "CAPTURED", ref1, ord1, "SIM_PAY_INELIG", 69900L))
+                .andExpect(status().isOk());
+
+        Payment afterLateCap = paymentRepository.findByPaymentRef(ref1).orElseThrow();
+        assertThat(afterLateCap.getStatus()).isEqualTo(PaymentStatus.REFUND_PENDING);
+        assertThat(afterLateCap.getCapturedAtUtc()).isNotNull();
+        assertThat(bookingRepository.findById(bookingId).orElseThrow().getStatus()).isEqualTo(BookingStatus.DRAFT);
+        assertThat(bookingSeatRepository.findByBooking_Id(bookingBId).get(0).getAllocationStatus())
+                .isEqualTo(SeatAllocationStatus.HELD);
+    }
+
+    private void assertPendingReplaySuppressed(String token, String key, String paymentRef, String orderId) throws Exception {
+        mockMvc.perform(post("/api/v1/bookings/current/payments")
+                        .header(BookingController.BOOKING_TOKEN_HEADER, token)
+                        .header(PaymentController.IDEMPOTENCY_KEY_HEADER, key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                { "paymentMethodHint": "UPI" }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.paymentRef", is(paymentRef)))
+                .andExpect(jsonPath("$.providerOrderId", is(orderId)))
+                .andExpect(jsonPath("$.status", is("PENDING")))
+                .andExpect(jsonPath("$.checkoutSession", is(nullValue())))
+                .andExpect(jsonPath("$.checkoutSessionStatus", is("NOT_APPLICABLE")));
+    }
+
     private String createDraft(Seat seat, String email, String phone) throws Exception {
         String body = """
                 {

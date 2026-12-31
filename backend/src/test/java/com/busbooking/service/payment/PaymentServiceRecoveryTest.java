@@ -261,6 +261,70 @@ class PaymentServiceRecoveryTest {
         assertThat(res.response().checkoutSessionStatus()).isEqualTo(PaymentInitiationResponse.SESSION_RECOVERY_REQUIRED);
     }
 
+    @Test
+    void ineligiblePendingReplaySuppressesCheckoutSessionAndNeverCallsProvider() {
+        StubAdapter adapter = new StubAdapter();
+        adapter.orders.put(PAYMENT_REF, new ProviderOrderResult(ORDER_ID, SESSION_TOKEN, SimulatedSandboxPaymentProvider.SIMULATED_NOTICE));
+
+        when(initiationTxService.prepareOrReplay(10L, 20L, "SIMULATED", "idem-inelig", fingerprint("UPI")))
+                .thenReturn(prepared(PaymentStatus.PENDING, ORDER_ID, false, true));
+
+        PaymentService service = new PaymentService(
+                bookingRepository, paymentRepository, tokenService, initiationTxService, List.of(adapter), appProperties
+        );
+
+        PaymentInitiationResult res = service.initiatePayment(TOKEN, "idem-inelig", new InitiatePaymentRequest("UPI"));
+        assertThat(res.replayed()).isTrue();
+        assertThat(res.response().status()).isEqualTo(PaymentStatus.PENDING);
+        assertThat(res.response().providerOrderId()).isEqualTo(ORDER_ID);
+        assertThat(res.response().checkoutSession()).isNull();
+        assertThat(res.response().checkoutSessionStatus()).isEqualTo(PaymentInitiationResponse.SESSION_NOT_APPLICABLE);
+    }
+
+    @Test
+    void prePersistenceConcurrentInitiationReturnsRetryable409WithoutFabricatingPaymentRef() throws Exception {
+        CountDownLatch insidePrepare = new CountDownLatch(1);
+        CountDownLatch releasePrepare = new CountDownLatch(1);
+        StubAdapter adapter = new StubAdapter();
+
+        when(initiationTxService.prepareOrReplay(10L, 20L, "SIMULATED", "idem-pre", fingerprint("UPI")))
+                .thenAnswer(invocation -> {
+                    insidePrepare.countDown();
+                    assertThat(releasePrepare.await(5, TimeUnit.SECONDS)).isTrue();
+                    return prepared(PaymentStatus.INITIATED, null, true, false);
+                });
+        // Row is not persisted yet while Thread 1 is paused inside prepareOrReplay.
+        when(initiationTxService.findExistingByKey(20L, "idem-pre", fingerprint("UPI")))
+                .thenReturn(Optional.empty());
+        Payment pending = pendingPayment(PaymentStatus.PENDING, ORDER_ID);
+        when(initiationTxService.markPending(30L, ORDER_ID)).thenReturn(pending);
+
+        PaymentService service = new PaymentService(
+                bookingRepository, paymentRepository, tokenService, initiationTxService, List.of(adapter), appProperties
+        );
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<PaymentInitiationResult> first = pool.submit(() ->
+                    service.initiatePayment(TOKEN, "idem-pre", new InitiatePaymentRequest("UPI")));
+            assertThat(insidePrepare.await(5, TimeUnit.SECONDS)).isTrue();
+
+            assertThatThrownBy(() -> service.initiatePayment(TOKEN, "idem-pre", new InitiatePaymentRequest("UPI")))
+                    .isInstanceOf(ConflictException.class)
+                    .hasFieldOrPropertyWithValue("code", "PAYMENT_INITIATION_IN_PROGRESS");
+            assertThat(adapter.orders).isEmpty();
+
+            releasePrepare.countDown();
+            PaymentInitiationResult res = first.get(5, TimeUnit.SECONDS);
+            assertThat(res.response().paymentRef()).isEqualTo(PAYMENT_REF);
+            assertThat(res.response().checkoutSession()).isEqualTo(SESSION_TOKEN);
+            assertThat(res.response().checkoutSessionStatus()).isEqualTo(PaymentInitiationResponse.SESSION_READY);
+            assertThat(adapter.orders).hasSize(1);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     private static String fingerprint(String methodHint) {
         return PaymentCryptoAndMoney.sha256Hex("SIMULATED|" + methodHint);
     }

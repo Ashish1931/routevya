@@ -130,6 +130,10 @@ public class PaymentService {
                     PaymentInitiationResponse.SESSION_IN_PROGRESS, adapter.isSimulated(), notice, true, true);
         }
         if (existing.status() == PaymentStatus.PENDING) {
+            if (!existing.bookingEligible()) {
+                return buildResult(existing, existing.providerOrderId(), existing.status(), null,
+                        PaymentInitiationResponse.SESSION_NOT_APPLICABLE, adapter.isSimulated(), notice, true, false);
+            }
             return recoverPendingReplay(existing, adapter, notice);
         }
         return buildResult(existing, existing.providerOrderId(), existing.status(), null,
@@ -143,6 +147,12 @@ public class PaymentService {
             String notice
     ) {
         if (prepared.status() == PaymentStatus.PENDING) {
+            if (!prepared.bookingEligible()) {
+                // Suppress session re-exposure for ineligible bookings/schedules/holds without
+                // claiming to revoke any session token already delivered to the client earlier.
+                return buildResult(prepared, prepared.providerOrderId(), prepared.status(), null,
+                        PaymentInitiationResponse.SESSION_NOT_APPLICABLE, adapter.isSimulated(), notice, true, false);
+            }
             return recoverPendingReplay(prepared, adapter, notice);
         }
 
