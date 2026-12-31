@@ -380,7 +380,7 @@ To strictly preserve Routevya's **lock-first invariant** under MySQL 8.4 InnoDB 
 Exact customer cancellation cutoffs, percentages, processing rules, and operator-specific exceptions remain provisional future production validation items (see Decision #5 in [PRODUCT_BUSINESS_DECISIONS.md](PRODUCT_BUSINESS_DECISIONS.md) and Section 5 above). Architectural boundaries:
 - **Eligibility:** Separate policy evaluator checks `booking.status`, `schedule.departureAtUtc - nowUtc`, and operator-cancellation flag.
 - **Booking & seat transition:** `CONFIRMED → CANCELLED` (and `DRAFT → CANCELLED`) releases `booking_seats` to `RELEASED` (`active_flag = NULL`) inside the schedule-locked transaction.
-- **Refund initiation:** Separate `refunds` record with unique `(payment_id, idempotency_key)` prevents double refunds; tracks `REFUND_PENDING → REFUNDED` (or `FAILED` for manual review). Full vs. partial refunds deferred until policy approval.
+- **Refund initiation:** Separate `refunds` record with unique `(payment_id, idempotency_key)` prevents double refunds; tracks `REFUND_PENDING → REFUNDED` (or `FAILED` for manual review). Verified late payment captures carry a full refund obligation (Decision #4). For operator-cancelled confirmed services, a full customer refund is the agreed policy direction (Decision #5). For customer-initiated cancellations, exact eligibility windows, refund amounts and any partial-refund rules remain provisional pending operator, commercial and legal validation. Provider-specific refund execution and reconciliation are separate implementation concerns.
 - **Operator cancellation:** Must support bulk schedule cancellation → releasing seats → queuing `REFUND_PENDING` for every `CONFIRMED` booking on that schedule without blocking DB transactions on external gateway calls.
 - **Provider events:** Verified refund webhooks reconcile `REFUND_PENDING → REFUNDED` idempotently.
 
@@ -460,7 +460,11 @@ Preserve `V1__init_baseline.sql` and `V2__create_booking_schema.sql` **completel
 ## 18. Deployment and Configuration Requirements (Future Phase 3H+)
 
 - Env vars (placeholders only when implemented): `PAYMENT_PROVIDER`, `PAYMENT_WEBHOOK_SECRET`, `PAYMENT_API_KEY`, `PAYMENT_MIN_CHECKOUT_BUFFER` (e.g., `PT2M`), `PAYMENT_WEBHOOK_MAX_SKEW` (e.g., `PT5M`), `PAYMENT_SANDBOX_ENABLED` (default `false` in `prod`).
-- Never enable `SimulatedSandboxPaymentProvider` when `SPRING_PROFILES_ACTIVE=prod` and `APP_DATA_MODE=LIVE`.
+- **`SimulatedSandboxPaymentProvider` production restriction (Decision #7):**
+  - `SimulatedSandboxPaymentProvider` MUST be disabled whenever `SPRING_PROFILES_ACTIVE=prod`, **regardless of `APP_DATA_MODE`**.
+  - Application startup or configuration validation must fail safely if the simulated provider is explicitly enabled in production.
+  - `APP_DATA_MODE` may be an additional restrictive safeguard but must never override the production-profile restriction.
+  - Simulated provider access remains limited to explicitly permitted non-production development, test, and demo configurations.
 - Enforce HTTPS on webhook ingress and keep `hibernate.jdbc.log.errors=false` in `prod`.
 
 ---
