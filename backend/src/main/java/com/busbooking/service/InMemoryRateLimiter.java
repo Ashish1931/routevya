@@ -26,7 +26,9 @@ public class InMemoryRateLimiter {
 
     public enum Bucket {
         DRAFT_CREATION,
-        DRAFT_RETRIEVAL
+        DRAFT_RETRIEVAL,
+        PAYMENT_INITIATION,
+        PAYMENT_STATUS
     }
 
     private final Clock clock;
@@ -38,6 +40,8 @@ public class InMemoryRateLimiter {
         this.maxTrackedClients = properties.maxTrackedClients();
         buckets.put(Bucket.DRAFT_CREATION, new BucketState(properties.draftCreation()));
         buckets.put(Bucket.DRAFT_RETRIEVAL, new BucketState(properties.draftRetrieval()));
+        buckets.put(Bucket.PAYMENT_INITIATION, new BucketState(properties.draftCreation()));
+        buckets.put(Bucket.PAYMENT_STATUS, new BucketState(properties.draftRetrieval()));
     }
 
     public RateLimitDecision tryAcquire(Bucket bucket, String clientIp) {

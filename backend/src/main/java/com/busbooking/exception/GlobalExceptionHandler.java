@@ -87,6 +87,11 @@ public class GlobalExceptionHandler {
         );
     }
 
+    @ExceptionHandler(UnauthorizedException.class)
+    public ResponseEntity<Map<String, Object>> handleUnauthorized(UnauthorizedException ex) {
+        return buildCodedError(HttpStatus.UNAUTHORIZED, "Unauthorized", ex.getCode(), ex.getMessage());
+    }
+
     @ExceptionHandler(MissingRequestHeaderException.class)
     public ResponseEntity<Map<String, Object>> handleMissingHeader(MissingRequestHeaderException ex) {
         if ("X-Booking-Token".equalsIgnoreCase(ex.getHeaderName())) {
@@ -95,6 +100,14 @@ public class GlobalExceptionHandler {
                     "Bad Request",
                     "MISSING_BOOKING_TOKEN",
                     "X-Booking-Token header is required."
+            );
+        }
+        if ("Idempotency-Key".equalsIgnoreCase(ex.getHeaderName())) {
+            return buildCodedError(
+                    HttpStatus.BAD_REQUEST,
+                    "Bad Request",
+                    "MISSING_IDEMPOTENCY_KEY",
+                    "Idempotency-Key header is required."
             );
         }
         return buildError(

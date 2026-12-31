@@ -28,11 +28,15 @@ public class CorsConfig implements WebMvcConfigurer {
         // Order matters: BookingNoStoreInterceptor runs FIRST so every response from
         // /api/v1/bookings/current (including rate-limit 429s) carries Cache-Control: no-store.
         registry.addInterceptor(bookingNoStoreInterceptor)
-                .addPathPatterns(BookingRateLimitInterceptor.DRAFT_RETRIEVAL_PATH);
+                .addPathPatterns(
+                        BookingRateLimitInterceptor.DRAFT_RETRIEVAL_PATH,
+                        BookingRateLimitInterceptor.PAYMENT_PATH
+                );
         registry.addInterceptor(bookingRateLimitInterceptor)
                 .addPathPatterns(
                         BookingRateLimitInterceptor.DRAFT_CREATION_PATH,
-                        BookingRateLimitInterceptor.DRAFT_RETRIEVAL_PATH
+                        BookingRateLimitInterceptor.DRAFT_RETRIEVAL_PATH,
+                        BookingRateLimitInterceptor.PAYMENT_PATH
                 );
     }
 
@@ -46,7 +50,7 @@ public class CorsConfig implements WebMvcConfigurer {
             registry.addMapping("/api/**")
                     .allowedOrigins(origins.toArray(String[]::new))
                     .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
-                    .allowedHeaders("Content-Type", "Accept", "Authorization", "X-Booking-Token")
+                    .allowedHeaders("Content-Type", "Accept", "Authorization", "X-Booking-Token", "Idempotency-Key")
                     .exposedHeaders("X-Booking-Token", "Retry-After")
                     .maxAge(3600);
         }
