@@ -28,5 +28,9 @@ app:
     # Disabled by default in shared fixed-clock functional test contexts;
     # BookingRateLimitApiIntegrationTest explicitly enables and verifies rate limiting.
     enabled: false
+  payment:
+    provider: SIMULATED
+    sandbox-enabled: true
+    webhook-secret: test-only-simulated-webhook-secret-not-for-prod
   cors:
     allowed-origins: http://localhost:5173
