@@ -2,6 +2,12 @@
 
 All notable changes to Routevya will be documented in this file.
 
+## [0.8.2-alpha] - 2026-12-24 — Product & Business Decisions (Docs Only)
+
+### Added (Documentation Only — No Code or Migrations Changed)
+- Added [PRODUCT_BUSINESS_DECISIONS.md](PRODUCT_BUSINESS_DECISIONS.md) recording the eight owner-selected planning defaults (mandatory online production payment model, no real provider selected yet, strict 15-minute hold, full refund on late capture, operator-aware cancellation direction, transparent demo/production pricing, simulated-payment-only hackathon boundary, and guest-first booking with optional future accounts), clearly separating production policy, hackathon scope, provisional legal/commercial/tax items, and unimplemented features.
+- Cross-linked `PRODUCT_BUSINESS_DECISIONS.md` from Section 5 of `PHASE_3G_PAYMENT_CONFIRMATION_ADR.md`.
+
 ## [0.8.1-alpha] - 2026-12-24 — Phase 3G Payment & Confirmation Architecture (Docs Only)
 
 ### Added (Documentation Only — No Code or Migrations Changed)
