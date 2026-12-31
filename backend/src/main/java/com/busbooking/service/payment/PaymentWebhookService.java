@@ -8,10 +8,13 @@ import com.busbooking.service.payment.PaymentEventReceiptService.ReceiptResult;
 import com.busbooking.service.payment.PaymentProviderAdapter.VerifiedWebhookEvent;
 import com.busbooking.service.payment.PaymentScheduleLookupService.LookupResult;
 import com.busbooking.service.payment.PaymentScheduleLookupService.Outcome;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import org.slf4j.Logger;
@@ -83,6 +86,14 @@ public class PaymentWebhookService {
             receipt = receiptService.findExistingReceipt(verifiedEvent.provider(), verifiedEvent.providerEventId());
         }
 
+        if (receipt.duplicate() && !digestsEqual(receipt.payloadSha256(), payloadSha256)) {
+            if (receipt.status() == PaymentEventProcessingStatus.RECEIVED) {
+                receiptService.markNeedsReview(receipt.eventId());
+            }
+            logInvalidWebhookIfDue("Duplicate webhook event ID received with conflicting payload digest");
+            return ConfirmationResult.NEEDS_REVIEW;
+        }
+
         if (receipt.status() == PaymentEventProcessingStatus.PROCESSED
                 || receipt.status() == PaymentEventProcessingStatus.IGNORED) {
             return ConfirmationResult.NOOP_ALREADY_PROCESSED;
@@ -116,13 +127,26 @@ public class PaymentWebhookService {
                 .findFirst();
     }
 
-    private synchronized void logInvalidWebhookIfDue() {
+    private static boolean digestsEqual(String storedDigest, String incomingDigest) {
+        if (storedDigest == null || incomingDigest == null) {
+            return false;
+        }
+        byte[] stored = storedDigest.trim().toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8);
+        byte[] incoming = incomingDigest.trim().toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8);
+        return MessageDigest.isEqual(stored, incoming);
+    }
+
+    private void logInvalidWebhookIfDue() {
+        logInvalidWebhookIfDue("Rejected invalid payment webhook");
+    }
+
+    private synchronized void logInvalidWebhookIfDue(String reason) {
         Instant now = clock.instant();
         if (invalidLogWindowStart == null || !now.isBefore(invalidLogWindowStart.plus(INVALID_LOG_INTERVAL))) {
             if (invalidSuppressedCount > 0) {
-                log.warn("Rejected invalid payment webhook suppressedSinceLastLog={}", invalidSuppressedCount);
+                log.warn("{} suppressedSinceLastLog={}", reason, invalidSuppressedCount);
             } else {
-                log.warn("Rejected invalid payment webhook");
+                log.warn("{}", reason);
             }
             invalidLogWindowStart = now;
             invalidSuppressedCount = 0L;

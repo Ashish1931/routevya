@@ -40,14 +40,14 @@ public class PaymentEventReceiptService {
                 PaymentEventProcessingStatus.RECEIVED,
                 clock.instant()
         ));
-        return new ReceiptResult(saved.getId(), saved.getProcessingStatus(), false);
+        return new ReceiptResult(saved.getId(), saved.getProcessingStatus(), saved.getPayloadSha256(), false);
     }
 
     @Transactional(readOnly = true)
     public ReceiptResult findExistingReceipt(String provider, String providerEventId) {
         PaymentEvent existing = eventRepository.findByProviderAndProviderEventId(provider, providerEventId)
                 .orElseThrow(() -> new IllegalStateException("Expected duplicate payment event row was not found."));
-        return new ReceiptResult(existing.getId(), existing.getProcessingStatus(), true);
+        return new ReceiptResult(existing.getId(), existing.getProcessingStatus(), existing.getPayloadSha256(), true);
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -60,5 +60,10 @@ public class PaymentEventReceiptService {
         });
     }
 
-    public record ReceiptResult(Long eventId, PaymentEventProcessingStatus status, boolean duplicate) {}
+    public record ReceiptResult(
+            Long eventId,
+            PaymentEventProcessingStatus status,
+            String payloadSha256,
+            boolean duplicate
+    ) {}
 }

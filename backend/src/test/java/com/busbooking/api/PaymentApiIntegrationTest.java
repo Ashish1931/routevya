@@ -358,6 +358,71 @@ class PaymentApiIntegrationTest {
                 .isEqualTo(PaymentStatus.CAPTURED);
     }
 
+    @Test
+    void quarantinesConflictingDuplicateWebhookPayloadsAndPreservesEventIntegrity() throws Exception {
+        String token = createDraft(l1, "dup@example.com", "+919555555555");
+        JsonNode p1 = initiate(token, "idem-dup-1", "UPI");
+        String ref1 = p1.get("paymentRef").asString();
+        String ord1 = p1.get("providerOrderId").asString();
+        Payment payment = paymentRepository.findByPaymentRef(ref1).orElseThrow();
+        Long bookingId = payment.getBooking().getId();
+
+        // 1. Pre-seed interrupted FAILED receipt in RECEIVED state.
+        String originalFailedBody = webhookBody("evt-dup-conflict", "FAILED", ref1, ord1, "SIM_PAY_FAIL_1", 69900L);
+        eventRepository.saveAndFlush(new PaymentEvent(
+                "SIMULATED",
+                "evt-dup-conflict",
+                ref1,
+                ord1,
+                "SIM_PAY_FAIL_1",
+                "FAILED",
+                PaymentCryptoAndMoney.sha256Hex(originalFailedBody.getBytes(StandardCharsets.UTF_8)),
+                PaymentEventProcessingStatus.RECEIVED,
+                clock.instant()
+        ));
+
+        // Attacker / bug reuses evt-dup-conflict with a signed CAPTURED payload -> MUST be quarantined!
+        String conflictingCapturedBody = webhookBody("evt-dup-conflict", "CAPTURED", ref1, ord1, "SIM_PAY_FAIL_1", 69900L);
+        postSignedWebhook(conflictingCapturedBody).andExpect(status().isOk());
+
+        PaymentEvent quarantined = eventRepository.findByProviderAndProviderEventId("SIMULATED", "evt-dup-conflict").orElseThrow();
+        assertThat(quarantined.getProcessingStatus()).isEqualTo(PaymentEventProcessingStatus.FAILED_NEEDS_REVIEW);
+        assertThat(quarantined.getEventType()).isEqualTo("FAILED");
+        assertThat(quarantined.getPayment()).isNull();
+        assertThat(paymentRepository.findByPaymentRef(ref1).orElseThrow().getStatus()).isEqualTo(PaymentStatus.PENDING);
+        assertThat(bookingRepository.findById(bookingId).orElseThrow().getStatus()).isEqualTo(BookingStatus.DRAFT);
+
+        // 2. Identical duplicate event with a RECEIVED receipt still resumes cleanly.
+        String resumeBody = webhookBody("evt-dup-resume", "CAPTURED", ref1, ord1, "SIM_PAY_RES_2", 69900L);
+        eventRepository.saveAndFlush(new PaymentEvent(
+                "SIMULATED",
+                "evt-dup-resume",
+                ref1,
+                ord1,
+                "SIM_PAY_RES_2",
+                "CAPTURED",
+                PaymentCryptoAndMoney.sha256Hex(resumeBody.getBytes(StandardCharsets.UTF_8)),
+                PaymentEventProcessingStatus.RECEIVED,
+                clock.instant()
+        ));
+        postSignedWebhook(resumeBody).andExpect(status().isOk());
+
+        assertThat(eventRepository.findByProviderAndProviderEventId("SIMULATED", "evt-dup-resume").orElseThrow().getProcessingStatus())
+                .isEqualTo(PaymentEventProcessingStatus.PROCESSED);
+        assertThat(paymentRepository.findByPaymentRef(ref1).orElseThrow().getStatus()).isEqualTo(PaymentStatus.CAPTURED);
+        assertThat(bookingRepository.findById(bookingId).orElseThrow().getStatus()).isEqualTo(BookingStatus.CONFIRMED);
+
+        // 3. Duplicate already marked PROCESSED remains a no-op; conflicting payload with same ID cannot alter state.
+        postSignedWebhook(resumeBody).andExpect(status().isOk());
+        String conflictingAfterProcessed = webhookBody("evt-dup-resume", "FAILED", ref1, ord1, "SIM_PAY_RES_2", 69900L);
+        postSignedWebhook(conflictingAfterProcessed).andExpect(status().isOk());
+
+        PaymentEvent processed = eventRepository.findByProviderAndProviderEventId("SIMULATED", "evt-dup-resume").orElseThrow();
+        assertThat(processed.getProcessingStatus()).isEqualTo(PaymentEventProcessingStatus.PROCESSED);
+        assertThat(paymentRepository.findByPaymentRef(ref1).orElseThrow().getStatus()).isEqualTo(PaymentStatus.CAPTURED);
+        assertThat(bookingRepository.findById(bookingId).orElseThrow().getStatus()).isEqualTo(BookingStatus.CONFIRMED);
+    }
+
     private String createDraft(Seat seat, String email, String phone) throws Exception {
         String body = """
                 {
