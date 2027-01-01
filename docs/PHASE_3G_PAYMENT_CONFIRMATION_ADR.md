@@ -1,9 +1,9 @@
 # Phase 3G — Payment & Booking Confirmation Architecture Decision Record (ADR)
 
-> **Status:** `PROPOSED — ARCHITECTURE ONLY (NOT IMPLEMENTED)`
-> **Date:** 2026-12-24
-> **Branch:** `docs/phase-3g-payment-confirmation-architecture` (based on `development` at `56229d6`, post-PR #7)
-> **Constraint:** No Java code, frontend code, database migrations, or paid dependencies are modified in Phase 3G.
+> **Status:** `ACCEPTED — CORE SIMULATED PAYMENT FLOW IMPLEMENTED IN PHASE 3H (PR #10, 9e756cd)`
+> **Original ADR Date:** 2026-12-24 *(historical architecture record merged in PR #8 at `263cbaa`; status reconciled post-Phase-3H)*
+> **Implementation & docs:** [API_DOCUMENTATION.md](API_DOCUMENTATION.md) · [DATABASE_DESIGN.md](DATABASE_DESIGN.md) · [TESTING.md](TESTING.md) · [PRODUCT_BUSINESS_DECISIONS.md](PRODUCT_BUSINESS_DECISIONS.md)
+> **Scope Note:** Historical sections below preserve the original Phase 3G architectural rationale. Simulated payment and booking confirmation are now **implemented in Phase 3H**; real payment gateways, real refund execution, cancellation workflows, customer accounts, frontend checkout UI, and Open Agentic Web integration remain **deferred**.
 
 ---
 
@@ -19,7 +19,7 @@ It explicitly answers:
 5. How payment-versus-expiry races are resolved safely without double-booking or silent confirmation.
 6. How future Open Agentic Web (WWAW) interactions stay authorized, auditable, and secret-free.
 
-### Status Boundary (Implemented vs. Proposed)
+### Status Boundary (Implemented vs. Deferred — Reconciled Post-Phase-3H)
 
 | Category | Status | Scope |
 | --- | --- | --- |
@@ -29,17 +29,23 @@ It explicitly answers:
 | Phase 3D Booking Draft Creation & Holds | **Implemented** | `POST /api/v1/bookings/drafts`, 15-min `HELD` holds, lock-first `PESSIMISTIC_WRITE`, 3-attempt collision retry |
 | Phase 3E Booking Draft Retrieval | **Implemented** | `GET /api/v1/bookings/current` (`X-Booking-Token`, masked PII, generic `404`, `Cache-Control: no-store`) |
 | Phase 3F Security & Operational Hardening | **Implemented** | `application-prod.yml`, safe `prod` logging, per-IP bounded rate limiting, `FOR UPDATE SKIP LOCKED` expiry sweep |
-| Payment initiation & provider adapter | **Proposed — Not Implemented** | Phase 3H+ (planning defaults in [PRODUCT_BUSINESS_DECISIONS.md](PRODUCT_BUSINESS_DECISIONS.md)) |
-| Webhook verification & idempotent event ingestion | **Proposed — Not Implemented** | Phase 3H+ |
-| Authoritative booking confirmation | **Proposed — Not Implemented** | Phase 3H+ |
-| Cancellation & refund workflows | **Proposed — Not Implemented** | Separate future milestone |
-| Frontend payment/checkout UI & Agentic Web layer | **Proposed — Not Implemented** | Phases 4–5 |
+| Phase 3H `V3` payment schema | **Implemented** | `V3__create_payment_schema.sql` (`payments` + `payment_events`, provider-scoped unique keys, `CHECK` constraints, `active_attempt_flag`) |
+| Phase 3H payment adapter & simulated provider | **Implemented (non-prod only)** | `PaymentProviderAdapter`, `SimulatedSandboxPaymentProvider`, `PaymentSafetyGuard` (disabled whenever `prod` is active regardless of `APP_DATA_MODE`) |
+| Phase 3H payment initiation & status APIs | **Implemented** | `POST/GET /api/v1/bookings/current/payments` (`Idempotency-Key`, `request_fingerprint`, checkout-session recovery, `Cache-Control: no-store`) |
+| Phase 3H webhook verification & event processing | **Implemented** | `POST /api/v1/payments/webhooks/{provider}` (HMAC-SHA256, replay window, bounded `413` body size, dedicated rate limit, duplicate digest quarantine) |
+| Phase 3H authoritative booking confirmation | **Implemented** | Three-transaction Event Receipt → Stage A → Stage B (`bus_schedules → payment_events` lock order), atomic quarantine race safety |
+| Phase 3H late-capture `REFUND_PENDING` protection | **Implemented** | Preserves `captured_at_utc` & routes late/ineligible captures to `REFUND_PENDING` without stealing seats or confirming expired bookings |
+| Real payment gateway & live merchant setup | **Deferred** | No provider selected; requires future owner approval, commercial terms, KYC |
+| Real refund payout execution | **Deferred** | Only `REFUND_PENDING` obligations are recorded in Phase 3H |
+| Cancellation & refund workflows | **Deferred** | Separate future milestone |
+| Customer accounts & authentication | **Deferred** | Guest `X-Booking-Token` retained for hackathon |
+| Frontend checkout UI & Open Agentic Web layer | **Deferred** | Phases 4–5 |
 
 ---
 
 ## 2. Existing Architecture Baseline (Verified Against Source)
 
-Verified directly against `development` (`56229d6`) after merging PR #7:
+Verified directly against `development` (`56229d6`) at ADR authoring time (subsequently extended in Phase 3H with `V3__create_payment_schema.sql`, `payments`, `payment_events`, and `BookingConfirmationService` — see [DATABASE_DESIGN.md](DATABASE_DESIGN.md) and [API_DOCUMENTATION.md](API_DOCUMENTATION.md)):
 
 - **Existing `BookingStatus` enum (`V2` `chk_bookings_status`):** `DRAFT`, `EXPIRED`, `CANCELLED`, `CONFIRMED`.
 - **Existing `SeatAllocationStatus` enum (`V2` `chk_bseats_status`):** `HELD`, `CONFIRMED`, `RELEASED`, `EXPIRED`.
@@ -104,7 +110,7 @@ The eight planning defaults — separating intended production policy, the simul
 | 4. Late payment capture | Record verified capture; never confirm expired booking; full refund obligation | Provider-specific refund execution, retries and operational handling |
 | 5. Cancellation and refunds | Transparent, operator-aware policy direction | Exact customer cancellation cutoffs, percentages, processing rules and legal/operator validation |
 | 6. Taxes and convenience fees | Transparent pricing; no arbitrary demo fees | Production tax treatment, fee structure and accounting validation |
-| 7. Hackathon demo mode | Simulated payment only; no real gateway | Implementation and verification of the simulated provider in its approved phase |
+| 7. Hackathon demo mode | Simulated payment only; no real gateway | **Implemented in Phase 3H** (`SimulatedSandboxPaymentProvider`, non-prod only) |
 | 8. Customer accounts and authentication | Guest booking first for hackathon; accounts deferred | Future account product design and authentication roadmap |
 
 ---
@@ -134,7 +140,7 @@ stateDiagram-v2
 | Source State | Target State | Trigger | Required Validation | Transaction Boundary | Seat-Allocation Effect | Retry / Idempotency |
 | --- | --- | --- | --- | --- | --- | --- |
 | *(none)* | `DRAFT` | `POST /api/v1/bookings/drafts` *(implemented)* | Schedule future/active, valid seats, server fare | `REQUIRES_NEW`, lock `bus_schedules` FIRST | Insert `HELD` (`active_flag = 1`) | Up to 3 retries on code/hash collision |
-| `DRAFT` | `CONFIRMED` | Verified `CAPTURED` payment event *(proposed)* | Booking is `DRAFT`, `expiresAtUtc > nowUtc`, schedule still `SCHEDULED` & future, every seat still `HELD` on this booking, paid amount == `total_amount_inr` & currency == `INR` | `REQUIRES_NEW`, lock `bus_schedules` FIRST, then `bookings` & `payments` | All booking seats `HELD` → `CONFIRMED` (`active_flag` remains `1`) | Idempotent: already `CONFIRMED` for same payment returns no-op success |
+| `DRAFT` | `CONFIRMED` | Verified `CAPTURED` payment event *(implemented in Phase 3H)* | Booking is `DRAFT`, `expiresAtUtc > nowUtc`, schedule still `SCHEDULED` & future, every seat still `HELD` on this booking, paid amount == `total_amount_inr` & currency == `INR` | `REQUIRES_NEW`, lock `bus_schedules` FIRST, then `payment_events` (`findByIdForUpdate`) & reload `payments`/`bookings`/`booking_seats` | All booking seats `HELD` → `CONFIRMED` (`active_flag` remains `1`) | Idempotent: already `CONFIRMED` for same payment returns no-op success |
 | `DRAFT` | `EXPIRED` | `expires_at_utc <= nowUtc` *(implemented)* | `status = DRAFT` and expired | `REQUIRES_NEW`, lock `bus_schedules` FIRST (`SKIP LOCKED` in sweep) | `HELD` → `EXPIRED` (`active_flag` → `NULL`) | Idempotent |
 | `DRAFT` | `CANCELLED` | Customer cancels draft *(future)* | Valid token, booking is `DRAFT` | `REQUIRES_NEW`, lock `bus_schedules` FIRST | `HELD` → `RELEASED` (`active_flag` → `NULL`) | Idempotent |
 | `CONFIRMED` | `CANCELLED` | Cancellation workflow / operator cancel *(future)* | Policy eligibility verified | `REQUIRES_NEW`, lock `bus_schedules` FIRST | `CONFIRMED` → `RELEASED` (`active_flag` → `NULL`); opens refund workflow if paid | Idempotent |
@@ -196,25 +202,26 @@ stateDiagram-v2
 
 ```mermaid
 flowchart LR
-    Client["Browser / Future Agent"] -->|"X-Booking-Token + Idempotency-Key"| PayCtrl["PaymentController (Proposed)"]
-    PayCtrl --> PaySvc["PaymentService (Proposed)"]
+    Client["Browser / Future Agent"] -->|"X-Booking-Token + Idempotency-Key"| PayCtrl["PaymentController (Phase 3H)"]
+    PayCtrl --> PaySvc["PaymentService (Phase 3H)"]
     PaySvc --> Adapter["PaymentProviderAdapter (Interface)"]
     Adapter -.-> Sandbox["SimulatedSandboxPaymentProvider (dev/test only)"]
     Adapter -.-> FutureGW["RealGatewayAdapter (future, owner-approved)"]
-    Webhook["Provider Webhook POST"] -->|"Raw body + Signature header"| WhCtrl["PaymentWebhookController (Proposed)"]
-    WhCtrl --> WhSvc["PaymentWebhookService (Proposed)"]
+    Webhook["Provider Webhook POST"] -->|"Raw body + Signature header"| WhCtrl["PaymentWebhookController (Phase 3H)"]
+    WhCtrl --> WhSvc["PaymentWebhookService (Phase 3H)"]
     WhSvc --> Adapter
-    WhSvc --> ConfirmSvc["BookingConfirmationService (Proposed)"]
+    WhSvc --> ConfirmSvc["BookingConfirmationService (Phase 3H)"]
     ConfirmSvc --> DB[("MySQL 8.4 (bookings, booking_seats, payments, payment_events)")]
 ```
 
-| Component (Proposed) | Responsibility |
+| Component (Implemented in Phase 3H) | Responsibility |
 | --- | --- |
-| `PaymentProviderAdapter` | Minimal provider-neutral port: `createPaymentOrder(PaymentOrderCommand)`, `fetchPaymentStatus(providerOrderId)`, `verifyAndParseWebhook(rawBody, headers)`, `initiateRefund(RefundCommand)`. Zero booking-entity leakage. |
-| `PaymentService` | Validates `X-Booking-Token`, enforces booking eligibility (`DRAFT`, `expiresAtUtc > nowUtc`), calculates authoritative INR amount from DB, enforces single active payment attempt per booking, manages client `Idempotency-Key`, calls adapter **outside** the DB schedule lock. |
-| `PaymentWebhookService` | Verifies webhook HMAC/signature & timestamp against raw bytes **before** parsing JSON, persists unique `payment_events` row for deduplication, handles out-of-order deliveries, invokes `BookingConfirmationService` or marks `REFUND_PENDING`. |
-| `BookingConfirmationService` | The **sole** authority allowed to transition `Booking.status` `DRAFT → CONFIRMED` and `BookingSeat.allocationStatus` `HELD → CONFIRMED` inside a `REQUIRES_NEW` transaction locking `bus_schedules` FIRST. |
-| `PaymentReconciliationJob` | *(Optional follow-up)* Periodically polls provider status for long-stuck `PENDING` or `REFUND_PENDING` rows if webhooks are delayed or dropped. |
+| `PaymentProviderAdapter` | Provider-neutral port: `createPaymentOrder`, `findPaymentOrderByRef`, `fetchPaymentStatus`, `verifyAndParseWebhook`. Zero booking-entity leakage. *(Refund execution method deferred with live gateway.)* |
+| `PaymentService` & `PaymentInitiationTxService` | Validates `X-Booking-Token`, enforces schedule/booking/seat-hold eligibility under schedule lock, computes authoritative INR/paise amount from DB, enforces single active payment attempt per booking, manages `Idempotency-Key` + `request_fingerprint` + checkout-session recovery, and calls adapter **outside** DB locks. |
+| `PaymentWebhookService` & `PaymentEventReceiptService` | Enforces bounded payload size and verifies raw-body HMAC/signature & timestamp **before** DB access, persists unique `payment_events` receipt (`RECEIVED`, `payment_id = NULL`, digest only), quarantines conflicting duplicate payload digests atomically, handles out-of-order deliveries, and coordinates Stage A → Stage B. |
+| `PaymentScheduleLookupService` | Stage A closed read-only lookup resolving payment and immutable `schedule_id` unambiguously via provider-scoped correlation identifiers. |
+| `BookingConfirmationService` | Sole authority allowed to transition `Booking.status` `DRAFT → CONFIRMED` and `BookingSeat.allocationStatus` `HELD → CONFIRMED` inside a `REQUIRES_NEW` transaction locking `bus_schedules` FIRST and `payment_events` SECOND. |
+| `PaymentReconciliationJob` | *(Optional future follow-up — not implemented in Phase 3H)* Periodically polls provider status for long-stuck `PENDING` or `REFUND_PENDING` rows if webhooks are delayed or dropped. |
 
 *(Avoid over-engineering: one interface + one sandbox adapter is sufficient until a real gateway is approved.)*
 
@@ -228,7 +235,7 @@ flowchart LR
 - **Authoritative amount & currency:** Client-supplied amounts or currency codes are ignored. Backend uses `bookings.total_amount_inr` (`DECIMAL(10,2)` / `BigDecimal`) and fixed currency `INR`. When converting INR to integer minor units (**paise**) for gateway APIs, use exact decimal arithmetic (`amountInr.movePointRight(2).longValueExact()` — **never** `double` or `float`).
 - **Verification before confirmation:** Every webhook or status-query response must verify: (1) provider order/payment ID matches a persisted `payments` row, (2) amount in paise equals stored `amount_paise` exactly, and (3) currency equals `INR`.
 - **Log & error hygiene:** Never log `X-Booking-Token`, webhook signatures, provider secrets, raw webhook bodies containing PII, or full JDBC exception messages in `prod` (inherits Phase 3F `application-prod.yml` and `errorRef` pattern).
-- **Rate limiting:** Apply the existing Phase 3F bounded per-IP rate limiter pattern to proposed payment-initiation and payment-status endpoints. (Webhook endpoints must use provider signature verification rather than tight per-IP customer limits, since gateways share egress IPs.)
+- **Rate limiting (implemented in Phase 3H):** Bounded per-IP in-memory rate limits protect payment initiation (`PAYMENT_INITIATION`), payment status (`PAYMENT_STATUS`), and webhook ingress (`PAYMENT_WEBHOOK`, default `60/min/IP`, paired with bounded `65536`-byte body size and HMAC verification). For future live gateways sharing egress IPs, tune `RATE_LIMIT_PAYMENT_WEBHOOK_MAX_REQUESTS` accordingly.
 
 ---
 
@@ -343,31 +350,31 @@ To strictly preserve Routevya's **lock-first invariant** under MySQL 8.4 InnoDB 
 
 ---
 
-## 13. Proposed API Contracts (**PROPOSED — NOT IMPLEMENTED**)
+## 13. API Contracts *(Original Phase 3G Design — Implemented in Phase 3H)*
 
-> **WARNING:** None of the endpoints below exist in the current codebase. Do **not** list them as working APIs.
+> **Status update:** The three core endpoints below are now **implemented** in Phase 3H (PR #10, `9e756cd`), including `checkoutSessionStatus` (`READY`, `IN_PROGRESS`, `RECOVERY_REQUIRED`, `NOT_APPLICABLE`), dedicated webhook rate limiting (`PAYMENT_WEBHOOK`), and bounded body size (`413 WEBHOOK_PAYLOAD_TOO_LARGE`). See [API_DOCUMENTATION.md](API_DOCUMENTATION.md) for the authoritative live contract.
 
-### 1. Initiate Payment *(PROPOSED — NOT IMPLEMENTED)*
+### 1. Initiate Payment *(Implemented in Phase 3H)*
 - `POST /api/v1/bookings/current/payments`
 - **Headers:**
   - `X-Booking-Token: <43-char-token>` (required; never in URL)
   - `Idempotency-Key: <client-uuid-or-opaque-key>` (required; max 64 chars)
   - `Cache-Control: no-store` on all responses
 - **Request body:** *(empty or `{ "paymentMethodHint": "UPI" }` — **no** amount, currency, or booking ID accepted from client!)*
-- **Response (`201 Created` or `200 OK` on idempotent replay):**
-  `paymentRef`, `bookingDisplayCode`, `status` (`INITIATED`/`PENDING`), `amountInr`, `currency` (`"INR"`), `checkoutSession` (opaque provider checkout payload — zero provider secret keys), `expiresAtUtc`, `isSample`.
-- **Errors:** `400` (`MISSING_BOOKING_TOKEN`, `MISSING_IDEMPOTENCY_KEY`), `404` (`BOOKING_NOT_FOUND` generic for malformed/unknown), `409` (`BOOKING_NOT_DRAFT`, `PAYMENT_ALREADY_IN_PROGRESS`, `PAYMENT_ALREADY_CAPTURED`, `IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST`), `410` (`BOOKING_DRAFT_EXPIRED`), `429` (`RATE_LIMIT_EXCEEDED` + `Retry-After`).
+- **Response (`201 Created`, `200 OK` on idempotent replay, or `202 Accepted` on post-persistence concurrent in-progress retry):**
+  `paymentRef`, `bookingDisplayCode`, `provider`, `providerOrderId`, `status` (`INITIATED`/`PENDING`), `amountInr`, `currency` (`"INR"`), `checkoutSession` (real provider session token when eligible and recoverable, otherwise `null` — never fabricated), `checkoutSessionStatus`, `bookingExpiresAtUtc`, `isSample`, `simulated`, `notice`.
+- **Errors:** `400` (`MISSING_BOOKING_TOKEN`, `MISSING_IDEMPOTENCY_KEY`, `INVALID_IDEMPOTENCY_KEY`), `404` (`BOOKING_NOT_FOUND` generic for malformed/unknown), `409` (`BOOKING_NOT_DRAFT`, `BOOKING_CANCELLED`, `SCHEDULE_NOT_BOOKABLE`, `SEAT_HOLD_INVALID`, `PAYMENT_ALREADY_IN_PROGRESS`, `PAYMENT_ALREADY_CAPTURED`, `PAYMENT_WINDOW_TOO_SHORT`, `PAYMENT_PROVIDER_ERROR`, `PAYMENT_INITIATION_IN_PROGRESS`, `IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST`), `410` (`BOOKING_DRAFT_EXPIRED`, `SCHEDULE_DEPARTED`), `429` (`RATE_LIMIT_EXCEEDED` + `Retry-After`).
 
-### 2. Retrieve Payment Status *(PROPOSED — NOT IMPLEMENTED)*
+### 2. Retrieve Payment Status *(Implemented in Phase 3H)*
 - `GET /api/v1/bookings/current/payments`
 - **Headers:** `X-Booking-Token: <43-char-token>` (`Cache-Control: no-store` on all responses)
-- **Response (`200 OK`):** `bookingDisplayCode`, `bookingStatus`, `latestPayment` (`paymentRef`, `status`, `amountInr`, `currency`, `failureReason`, `updatedAtUtc`), `isSample`. Never returns internal DB IDs, provider secrets, or raw webhook payloads.
+- **Response (`200 OK`):** `bookingDisplayCode`, `bookingStatus`, `dataMode`, `isSample`, `simulated`, `notice`, `latestPayment` (`paymentRef`, `provider`, `status`, `amountInr`, `currency`, `failureReason`, `updatedAtUtc`, `capturedAtUtc`). Never returns internal DB IDs, provider secrets, or raw webhook payloads.
 - **Errors:** `400`, `404` (generic), `429`.
 
-### 3. Provider Webhook Receiver *(PROPOSED — NOT IMPLEMENTED)*
+### 3. Provider Webhook Receiver *(Implemented in Phase 3H)*
 - `POST /api/v1/payments/webhooks/{provider}`
-- **Auth:** **No `X-Booking-Token`** — authenticated strictly by provider webhook HMAC signature header + timestamp replay check against raw request bytes.
-- **Response:** `200 OK` (`{ "status": "accepted" }`) for valid new or duplicate events; `401 Unauthorized` on invalid signature.
+- **Auth:** **No `X-Booking-Token`** — authenticated strictly by provider webhook HMAC signature header + timestamp replay check against bounded raw request bytes (`413` before HMAC/JSON parsing if oversized; dedicated `PAYMENT_WEBHOOK` rate limit).
+- **Response:** `200 OK` (`{ "status": "accepted" }`) for valid new, duplicate, or safely quarantined events; `401 Unauthorized` on invalid signature/timestamp/payload; `404` unknown provider; `413` oversized body; `429` rate-limited.
 
 ### 4. Final Confirmation Endpoint? *(Evaluation)*
 - **Primary path (recommended):** Confirmation happens **server-side automatically** inside `BookingConfirmationService` when the verified `CAPTURED` webhook is processed — so there is no risk of a customer closing the tab after paying and ending up unconfirmed.
@@ -401,9 +408,9 @@ Mapped strictly to the verified project documents ([OPEN_AGENTIC_WEB_INTEGRATION
 
 ---
 
-## 16. Database Design Recommendations (**PROPOSED `V3` — NOT CREATED**)
+## 16. Database Design *(Original Phase 3G Specification — Implemented in `V3__create_payment_schema.sql`)*
 
-Preserve `V1__init_baseline.sql` and `V2__create_booking_schema.sql` **completely unchanged**. When Phase 3H is approved, add a new additive migration (`V3__create_payment_schema.sql`) with:
+`V1__init_baseline.sql` and `V2__create_booking_schema.sql` remain **completely unchanged**. Phase 3H added `backend/src/main/resources/db/migration/V3__create_payment_schema.sql` (see [DATABASE_DESIGN.md](DATABASE_DESIGN.md)) implementing:
 
 1. **`payments` table** (InnoDB, `utf8mb4`, `DATETIME(3)` UTC, `DECIMAL(10,2)` + `amount_paise BIGINT`):
    - `id` PK, `payment_ref VARCHAR(40) NOT NULL UNIQUE` — **single stable merchant reference** (sent to the payment provider on order creation, retries, and post-restart reconciliation; no separate `merchant_order_ref` column needed)
@@ -436,7 +443,9 @@ Preserve `V1__init_baseline.sql` and `V2__create_booking_schema.sql` **completel
 
 ---
 
-## 17. Testing Strategy (For Future Phase 3H Implementation)
+## 17. Testing Strategy *(Original Phase 3G Plan — Implemented in Phase 3H; See [TESTING.md](TESTING.md))*
+
+> *Note:* The suites planned below are implemented in `PaymentSafetyGuardTest`, `PaymentCryptoAndMoneyTest`, `PaymentServiceRecoveryTest`, `PaymentApiIntegrationTest`, `PaymentWebhookSecurityApiIntegrationTest`, and `MySqlSchemaIntegrationTest` (`13/13` on MySQL 8.4). Scheduled aged-`RECEIVED` reconciliation remains an optional future follow-up.
 
 - **Unit tests:** INR→paise exact conversion (`BigDecimal`), webhook HMAC verification & replay-window rejection, monotonic state transitions (out-of-order rejection), `SimulatedSandboxPaymentProvider`.
 - **H2 API & idempotency tests:** Duplicate `Idempotency-Key` returns same payment session, client-supplied amount ignored, `X-Booking-Token` required & `Cache-Control: no-store` on all responses, generic `404` preserved, `429` rate limiting on payment endpoints.
@@ -445,7 +454,7 @@ Preserve `V1__init_baseline.sql` and `V2__create_booking_schema.sql` **completel
   - Duplicate `(provider, provider_event_id)` webhook rejection and idempotency-key fingerprint mismatch (`409 IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST`).
   - **Payment-vs-expiry race test (2 threads):** B1 has `PENDING` payment → expiry sweep atomically cancels `PENDING` payment (`CANCELLED`), expires B1 (`EXPIRED`), and clears seat `active_flag` → B2 holds seat → late `CAPTURED` webhook for B1 arrives → assert B1 stays `EXPIRED`, B2 retains `active_flag = 1`, B1 payment records `CAPTURED` facts + `captured_at_utc` and transitions to `REFUND_PENDING` with `failure_reason = 'CAPTURED_AFTER_HOLD_EXPIRY'`.
   - **Expiry sweep protects captured payments:** Verify sweep never cancels or overwrites `CAPTURED`, `REFUND_PENDING`, or `REFUNDED` payment rows.
-  - **Event-receipt, correlation & recovery tests (proposed — not implemented):**
+  - **Event-receipt, correlation & recovery tests (core checks implemented in Phase 3H; scheduled aged-`RECEIVED` sweep remains optional future work):**
     - Verify the event-receipt transaction persists normalized correlation identifiers (`payment_ref`, `provider_order_id`, `provider_payment_id`) and `processing_status = 'RECEIVED'` with `payment_id = NULL`, **without** reading `payments`, `bookings`, or `booking_seats` — and commits before Stage A begins (even if Stage B throws/rolls back).
     - Verify a `RECEIVED` event can be correlated unambiguously to its intended payment via provider-scoped identifiers after an application restart.
     - Verify scheduled reconciliation recovers an aged `RECEIVED` event without raw webhook storage using `payment_ref` / `provider_order_id` and routes verified provider state through Stage A → Stage B.
@@ -457,9 +466,9 @@ Preserve `V1__init_baseline.sql` and `V2__create_booking_schema.sql` **completel
 
 ---
 
-## 18. Deployment and Configuration Requirements (Future Phase 3H+)
+## 18. Deployment and Configuration Requirements *(Implemented in Phase 3H; See [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md))*
 
-- Env vars (placeholders only when implemented): `PAYMENT_PROVIDER`, `PAYMENT_WEBHOOK_SECRET`, `PAYMENT_API_KEY`, `PAYMENT_MIN_CHECKOUT_BUFFER` (e.g., `PT2M`), `PAYMENT_WEBHOOK_MAX_SKEW` (e.g., `PT5M`), `PAYMENT_SANDBOX_ENABLED` (default `false` in `prod`).
+- Env vars implemented in Phase 3H: `PAYMENT_PROVIDER`, `PAYMENT_WEBHOOK_SECRET`, `PAYMENT_MIN_CHECKOUT_BUFFER`, `PAYMENT_WEBHOOK_MAX_SKEW`, `PAYMENT_MAX_WEBHOOK_BODY_BYTES`, `PAYMENT_SANDBOX_ENABLED` (default `false`; `prod` fails startup if enabled or if `provider=SIMULATED`). `PAYMENT_API_KEY` remains deferred until a live provider is selected.
 - **`SimulatedSandboxPaymentProvider` production restriction (Decision #7):**
   - `SimulatedSandboxPaymentProvider` MUST be disabled whenever `SPRING_PROFILES_ACTIVE=prod`, **regardless of `APP_DATA_MODE`**.
   - Application startup or configuration validation must fail safely if the simulated provider is explicitly enabled in production.
@@ -483,9 +492,11 @@ Preserve `V1__init_baseline.sql` and `V2__create_booking_schema.sql` **completel
 
 ---
 
-## 20. Future Implementation Milestones (Pending Approval)
+## 20. Implementation Milestones *(Updated Post-Phase-3H)*
 
-1. **Phase 3H — Payment Foundation & Sandbox Flow** *(next, following the planning defaults recorded in [PRODUCT_BUSINESS_DECISIONS.md](PRODUCT_BUSINESS_DECISIONS.md), once authorized)*: `V3` migration (`payments`, `payment_events`), `PaymentProviderAdapter`, `SimulatedSandboxPaymentProvider` (dev/test only, fail-safe disabled in production), payment initiation/status/signed-webhook APIs, `BookingConfirmationService`, concurrency & late-capture MySQL 8.4 tests.
-2. **Phase 4 — Frontend Booking Flow**: Search → Seat Map → Draft Hold → Checkout UI → Confirmation status polling (keeping `X-Booking-Token` in ephemeral memory/session state).
-3. **Phase 5 — Open Agentic Web Layer**: `agent-manifest.json`, HOCON/JSON network, `website_*` discovery/draft tools with explicit human authorization gates.
-4. **Phase 6 — Production Hardening, Cancellation/Refunds & Live Gateway** *(only with explicit approval & operator agreements)*: Real gateway adapter, cancellation/refund policies, distributed rate limiting, TLS/cloud deployment.
+1. **Phase 3H — Payment Foundation & Sandbox Flow** — **Completed (PR #10, merged at `9e756cd`):** `V3` migration (`payments`, `payment_events`), `PaymentProviderAdapter`, `SimulatedSandboxPaymentProvider` (non-prod only, fail-safe disabled in `prod`), payment initiation/status/signed-webhook APIs, `BookingConfirmationService` (`bus_schedules → payment_events` locking), duplicate payload-digest quarantine, checkout-session recovery, webhook rate limiting/body-size cap, and real MySQL 8.4 concurrency & late-capture tests.
+2. **Phase 4 — Frontend Booking Flow & Demo-Payment Trigger** *(next, pending approval — **not implemented**)*:
+   - Frontend: Search → Seat Map → Draft Hold (15m countdown) → Simulated Checkout UI → authoritative status polling (keeping `X-Booking-Token` in ephemeral memory/`sessionStorage`, displaying **`SIMULATED PAYMENT — NO REAL MONEY IS TRANSFERRED.`**).
+   - **Selected demo-payment trigger architecture *(planned, not implemented)*:** Dedicated opt-in non-production backend demo endpoint (unavailable and failing startup safely whenever `SPRING_PROFILES_ACTIVE=prod`). Flow: browser sends predefined outcome (`CAPTURED`, `FAILED`, `PENDING`, or optionally `CANCELLED`) + `X-Booking-Token` → backend authenticates booking, verifies payment ownership and permitted transition, loads authoritative `paymentRef`/order/amount/currency from DB, builds a canonical simulated event with a unique replay-safe event ID, signs it server-side with private `PAYMENT_WEBHOOK_SECRET` (never exposed to frontend; demo-only self-signature, not external provider verification), and invokes **`PaymentWebhookService.handleWebhook(...)`** internally with raw bytes and signature headers (no HTTP loopback, **no** second confirmation pathway). Preserves all Phase 3H invariants (three-tx flow, `bus_schedules → payment_events` lock order, duplicate-digest quarantine, 15m hold, late-capture `REFUND_PENDING`). See [SECURITY.md](SECURITY.md) for security controls.
+3. **Phase 5 — Open Agentic Web Layer** *(pending)*: `agent-manifest.json`, HOCON/JSON network, `website_*` discovery/draft tools with explicit human authorization gates.
+4. **Phase 6 — Production Hardening, Cancellation/Refunds & Live Gateway** *(deferred; requires explicit owner approval & operator agreements)*: Real gateway adapter, cancellation/refund policies & execution, customer accounts, distributed rate limiting, TLS/cloud deployment.

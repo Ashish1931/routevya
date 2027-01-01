@@ -19,8 +19,6 @@
 | --- | --- | --- |
 | `platform_metadata` | `meta_key` (PK), `meta_value`, `updated_at` | Verifies Flyway execution and tracks `schema_phase` and `data_mode` (`SAMPLE`) |
 
-## Planned Phase 3 Domain Tables
-
 ## Phase 3A Schema Migration (`V2__create_booking_schema.sql`)
 
 Preserves `V1__init_baseline.sql` unchanged and adds all 9 InnoDB `utf8mb4` tables:
