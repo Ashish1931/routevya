@@ -18,9 +18,9 @@ The platform lets human travelers discover routes, compare buses, inspect schedu
 
 | Phase | Scope | Status |
 | --- | --- | --- |
-| Phase 1 | Foundation (monorepo, Spring Boot, React/Vite, MySQL/Flyway config, `/api/v1/health`, Routevya branding, docs, Git/GitHub) | **Completed (local DB password entry pending)** |
-| Phase 2 | Brand identity, design system, responsive frontend pages | Pending |
-| Phase 3 | Full relational schema, Flyway migrations, business REST APIs, validation, locking | Pending |
-| Phase 4 | Centralized sample seed data & full-stack end-to-end integration | Pending |
-| Phase 5 | Open Agentic Web (`agent-manifest.json`, `.network.json`, grounded tools, runtime) | Pending |
-| Phase 6 | Optional Otari integration, Neuro SAN exploration, public HTTPS deployment | Pending |
+| Phase 1 | Foundation (monorepo, Spring Boot `4.2.1`, React/Vite, MySQL 8.4/Flyway `V1`, `/api/v1/health`, Routevya branding, docs, Git/GitHub) | **Completed** |
+| Phase 2 | Brand identity, design system, responsive homepage (`/`), `/status` diagnostic page, CI, MySQL least-privilege hardening | **Completed** |
+| Phases 3A–3H | Full backend core: `V2` booking schema (3A), discovery/search APIs (3B), seat map & dev sample refresh (3C), draft creation & 15m holds (3D), `X-Booking-Token` retrieval (3E), `prod` logging/rate limits/expiry sweep (3F), payment ADR & business decisions (3G), simulated payment & authoritative booking confirmation (`V3`, HMAC webhooks, late-capture `REFUND_PENDING`, SpringDoc disabled in `prod`) (3H) | **Completed** (`development` at `9e756cd`) |
+| Phase 4 | Full-stack frontend booking & simulated checkout integration (search results, seat map, draft form, countdown, simulated payment flow) | **Pending** |
+| Phase 5 | Open Agentic Web (`agent-manifest.json`, `.network.json`, grounded `website_*` / WebMCP tools, BYOK browser runtime) | **Pending** |
+| Final Deployment & Submission | Public HTTPS deployment, environment hardening, end-to-end demo & hackathon submission preparation (real payment gateway/accounts/refund execution remain post-hackathon deferred) | **Pending** |
