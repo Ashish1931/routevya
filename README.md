@@ -6,9 +6,14 @@ Routevya is an independent, Open Agentic Web-compatible intercity bus booking pl
 
 Repository: [https://github.com/Ashish1931/routevya](https://github.com/Ashish1931/routevya)
 
-## Current Phase
+## Latest Completed Phase & Project Status
 
-**Phase 3H — Simulated Payment & Booking Confirmation** (**merged in `development` via PR #10 at `9e756cd`**):
+- **Completed & merged in `development` (`9e756cd`):** **Phase 3H — Simulated Payment & Booking Confirmation** (PR #10) — the latest completed phase.
+- **Next planned milestone:** **Phase 4** — Full-stack frontend booking & simulated checkout UI (including a planned non-production backend demo-payment trigger; **not yet implemented**).
+- **Subsequent milestone:** **Phase 5** — Open Agentic Web (WWAW) integration (**not yet implemented**).
+- **Pending for submission:** Public HTTPS deployment & hackathon submission preparation (no paid services without explicit owner approval).
+
+### Phase 3H & Earlier Completed Summary (`development` at `9e756cd`)
 - **Simulated payment only (`SIMULATED`):** Implements `V3__create_payment_schema.sql` (`payments` + `payment_events`), provider-neutral `PaymentProviderAdapter`, non-prod `SimulatedSandboxPaymentProvider` (fail-safe disabled whenever `SPRING_PROFILES_ACTIVE=prod` regardless of `APP_DATA_MODE`), `POST/GET /api/v1/bookings/current/payments` (`X-Booking-Token`, `Idempotency-Key`, `request_fingerprint`, real checkout-session recovery, ineligible `PENDING` replay suppression, `Cache-Control: no-store`), signed HMAC webhook `POST /api/v1/payments/webhooks/{provider}` (dedicated rate limit, bounded `413` body size, duplicate payload-digest quarantine), three-transaction Event Receipt → Stage A → Stage B lock-first `BookingConfirmationService` (`bus_schedules → payment_events`), late-capture `REFUND_PENDING` protection, SpringDoc disabled in `prod`, and expiry-sweep cancellation of `INITIATED`/`PENDING` attempts. **NO real payment gateway or real money is transferred.**
 - **Phase 3G ADR & Product Decisions** (merged in `development` via PR #8 `263cbaa` & PR #9 `ab960c7`): payment/confirmation ADR and 8 owner-selected planning defaults.
 - **Phase 3F security & operational hardening** (merged in `development` at `56229d6`): `application-prod.yml`, safe `prod` logging, bounded per-IP rate limiting, and `FOR UPDATE SKIP LOCKED` expiry sweep.
