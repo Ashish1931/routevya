@@ -21,7 +21,7 @@
 | 4 | Late payment capture | **Full refund**, never confirm expired/ineligible booking; record real capture & `REFUND_PENDING`; no auto alternate seat | Production policy + Hackathon simulated scenario | Backend `REFUND_PENDING` obligation & capture-fact persistence **implemented** (Phase 3H); real refund payout deferred |
 | 5 | Cancellation & refund policy | **Transparent, operator-aware rules** (full refund on operator cancel; time-based customer rules shown before payment) | Provisional (exact fees/cutoffs require commercial & legal validation) | Policy direction documented only; cancellation & refund execution workflows deferred |
 | 6 | Taxes, convenience fees & fares | **Transparent pricing**; no demo convenience fee; sample fares clearly labelled; itemized production pricing | Hackathon scope boundary + Provisional (tax/accounting review required) | Server-side base fare calculation & exact INR→paise checks **implemented** (Phase 3D/3H); production taxes/fees deferred |
-| 7 | Hackathon payment demo mode | **Simulated payment only** via `SimulatedSandboxPaymentProvider` (non-prod only, fail-safe in prod) | Firm hackathon scope boundary | **Implemented** (Phase 3H, non-prod only; startup fails if enabled/selected in `prod` regardless of `APP_DATA_MODE`) |
+| 7 | Hackathon payment demo mode | **Simulated payment only** via `SimulatedSandboxPaymentProvider` (non-prod only, fail-safe in prod) | Firm hackathon scope boundary | Backend order creation (`PENDING`) & signed-webhook processing **implemented** (Phase 3H); customer-facing demo outcome trigger **planned (Phase 4 — not implemented)** |
 | 8 | Customer accounts & auth | **Guest booking first** (opaque booking token); optional customer accounts later | Hackathon scope boundary + Future product roadmap | Guest `X-Booking-Token` issuance & retrieval **implemented** (Phase 3D/3E/3H); customer accounts deferred |
 
 ---
@@ -64,14 +64,17 @@
 
 ### Decision 7 — Hackathon Payment Demonstration Mode *(Firm Scope Boundary)*
 - **Simulated payment only.** `SimulatedSandboxPaymentProvider` (implemented in Phase 3H):
-  - Sit behind `PaymentProviderAdapter`.
-  - Be enabled **only** in explicitly permitted local, development, test, or demo profiles.
-  - Support deterministic success, failure, and pending outcomes.
-  - Exercise the exact same payment state transitions, idempotency, signed webhook processing, and lock-first booking-confirmation rules expected of a real provider.
-  - Never treat a browser redirect or client-supplied `paymentSuccess=true` as proof of payment.
-  - Display prominently: **`SIMULATED PAYMENT — NO REAL MONEY IS TRANSFERRED.`**
-  - Be disabled in production and fail safely if accidentally configured for production.
-- Zero real card, UPI, bank, merchant, or payment credentials collected or stored.
+  - Sits behind `PaymentProviderAdapter`.
+  - Is enabled **only** in explicitly permitted local, development, test, or demo profiles.
+  - Exercises payment state transitions, idempotency, signed webhook processing, and lock-first booking-confirmation rules without real money.
+  - Never treats a browser redirect or client-supplied `paymentSuccess=true` as proof of payment.
+  - Displays prominently: **`SIMULATED PAYMENT — NO REAL MONEY IS TRANSFERRED.`**
+  - Is disabled in production and fails startup safely if enabled or selected under `prod` (regardless of `APP_DATA_MODE`).
+- **Distinction between implemented Phase 3H capabilities and planned Phase 4 demo controls:**
+  1. **Simulated payment order creation *(implemented — Phase 3H)*:** `POST /api/v1/bookings/current/payments` creates simulated payment orders initially in **`PENDING`** state.
+  2. **Authenticated webhook event processing *(implemented — Phase 3H)*:** `POST /api/v1/payments/webhooks/{provider}` authenticates and processes predefined event outcomes (`PENDING`, `CAPTURED`, `FAILED`, and `CANCELLED`).
+  3. **Customer-facing demo outcome trigger controls *(planned — Phase 4, not implemented)*:** No customer-facing endpoint or UI control currently exists to trigger simulated success, failure, pending, or cancellation outcomes. The owner has selected a **dedicated non-production backend demo-payment trigger** that generates and signs simulated events server-side and routes them through the existing `PaymentWebhookService.handleWebhook(...)` pipeline (never exposing `PAYMENT_WEBHOOK_SECRET` to the browser — see [PHASE_3G_PAYMENT_CONFIRMATION_ADR.md](PHASE_3G_PAYMENT_CONFIRMATION_ADR.md#20-implementation-milestones-updated-post-phase-3h) and [FRONTEND_DESIGN.md](FRONTEND_DESIGN.md)).
+- Zero real card, UPI, bank, merchant, or payment credentials collected or stored. No actual payment gateway or financial transaction is involved.
 
 ### Decision 8 — Customer Accounts and Authentication
 - **January 2027 hackathon scope:** Guest booking first — retain the existing high-entropy `X-Booking-Token` retrieval mechanism (Phase 3E). Do not introduce mandatory registration or a full account-management system. Never expose booking tokens in URLs or frontend logs.
@@ -82,6 +85,6 @@
 ## Implemented vs. Not Implemented Boundary
 
 - **Already implemented (`development` at `9e756cd`):** Phase 3A database foundation (`V2`), Phase 3B discovery/search APIs, Phase 3C seat map & dev sample refresh, Phase 3D draft creation & 15-minute holds, Phase 3E `X-Booking-Token` draft retrieval, Phase 3F `prod` logging/rate limiting/scheduled expiry sweep, Phase 3G architecture ADR (docs), and **Phase 3H simulated payment & authoritative booking confirmation** (`V3` migration with `payments`/`payment_events`, `PaymentProviderAdapter`, non-prod `SimulatedSandboxPaymentProvider`, `PaymentSafetyGuard`, `POST/GET /api/v1/bookings/current/payments`, signed HMAC webhook `POST /api/v1/payments/webhooks/{provider}` with duplicate payload-digest quarantine & race-safe locking, late-capture `REFUND_PENDING` protection, and expiry-sweep cancellation of `INITIATED`/`PENDING` attempts).
-- **Not yet implemented / deferred:** Real payment gateway integration & merchant onboarding, real refund payout execution, customer-initiated & operator cancellation workflows, production tax/fee calculation, frontend booking/checkout UI & countdown (Phase 4), customer accounts & authentication, and Open Agentic Web runtime/manifests (Phase 5).
+- **Not yet implemented / deferred:** Customer-facing simulated-payment outcome trigger endpoint & frontend booking/checkout UI/countdown (**Phase 4**, planned — backend-generated server-signed events), real payment gateway integration & merchant onboarding, real refund payout execution, customer-initiated & operator cancellation workflows, production tax/fee calculation, customer accounts & authentication, and Open Agentic Web runtime/manifests (**Phase 5**).
 
 *(Implementation details: [API_DOCUMENTATION.md](API_DOCUMENTATION.md), [DATABASE_DESIGN.md](DATABASE_DESIGN.md), [TESTING.md](TESTING.md).)*
